@@ -277,7 +277,7 @@ async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq(
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.3';    // App-Version
+const VERSION = '2.5';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
 function heuteDatum(){return new Date().toISOString().slice(0,10);}
@@ -422,6 +422,21 @@ function beitragFaellig(p){ // bereits fälliger Beitrag bis zum aktuellen Monat
 }
 function beitragSollGesamt(){return state.players.filter(p=>p.status==='aktiv').reduce((s,p)=>s+beitrag(p),0);}
 function artLabel(a){return {beides:'Monats- + Mannschaftsbeitrag',monat:'nur Monatsbeitrag',mannschaft:'nur Mannschaftsbeitrag'}[a]||'—';}
+/* Alphabetisch nach Vorname (Namen sind als "Vorname Nachname" gespeichert) */
+const byName=(a,b)=>a.name.localeCompare(b.name,'de',{sensitivity:'base',numeric:true});
+/* Spieler-Dropdown: alphabetisch, unterteilt nach Aktive / Coaches / Inaktive & Gaeste */
+function playerOptGroups(sel,filter){
+  const f=filter||(()=>true);
+  return [['Aktive Spieler',p=>p.status==='aktiv'],
+          ['Trainer / Coaches',p=>p.status==='coach'],
+          ['Inaktive Spieler & Gäste',p=>p.status==='inaktiv'||p.status==='gast']]
+    .map(([label,test])=>{
+      const ps=state.players.filter(p=>f(p)&&test(p)).sort(byName);
+      if(!ps.length) return '';
+      return `<optgroup label="${label}">`+ps.map(p=>
+        `<option value="${p.id}"${sel!=null&&(''+p.id)===(''+sel)?' selected':''}>${p.name}</option>`).join('')+`</optgroup>`;
+    }).join('');
+}
 function thekeSaldo(){return state.theke.reduce((s,t)=>s+(t.typ==='ausgleich'?-t.betrag:t.betrag),0);}
 
 /* Helfer für die Monatsabrechnung (Spalten je Spieler) */
@@ -727,8 +742,8 @@ function listEinnahmen(){
   if(!canEdit('kasse')) return `<div style="margin-bottom:12px">${lockBadge()}</div>
     <p class="note">Einnahmen werden monatlich je Spieler erfasst – Eingabe nur für den Kassenwart.</p>`;
   const m = einnahmeMonat, feld = einnahmeKonto;
-  const aktive = state.players.filter(p=>p.status==='aktiv'||p.status==='coach');
-  const inakt  = state.players.filter(p=>p.status==='inaktiv'||p.status==='gast');
+  const aktive = state.players.filter(p=>p.status==='aktiv'||p.status==='coach').sort(byName);
+  const inakt  = state.players.filter(p=>p.status==='inaktiv'||p.status==='gast').sort(byName);
   const getE = pid => state.einnahmen.find(e=>e.playerId===pid&&e.monat===m);
   const cell = pid => {const e=getE(pid);const v=e&&e[feld]?e[feld]:'';
     return `<input type="number" inputmode="decimal" class="ein-in" value="${v}" placeholder="0,00"
@@ -866,7 +881,7 @@ function viewSpieler(){
   const can=canEdit('spieler');
   const groups=[['aktiv','Aktive Spieler (zahlen Beitrag)'],['inaktiv','Inaktive Spieler'],['gast','Gäste'],['coach','Trainer / Coaches']];
   return groups.map(([st,label])=>{
-    const ps=state.players.filter(p=>p.status===st);
+    const ps=state.players.filter(p=>p.status===st).sort(byName);
     if(!ps.length) return '';
     return `<div class="sec-title">${label}</div><div class="card"><ul class="list">
     ${ps.map(p=>{const sal=playerSaldo(p.id);
@@ -1050,7 +1065,7 @@ function setEntryTyp(t){
 }
 function openEintrag(pre){
   pre=pre||{};
-  const opts=state.players.map(p=>`<option value="${p.id}" ${(''+p.id)===(''+pre.pid)?'selected':''}>${p.name}</option>`).join('');
+  const opts=playerOptGroups(pre.pid);
   const kat=state.katalog.map(k=>`<option value="${k.betrag}">${k.name} (${eur(k.betrag)})</option>`).join('');
   const betrag = pre.betrag!=null?pre.betrag:(entryTyp==='strafe'?state.katalog[0].betrag:10);
   showSheet(`<h3>Eintrag erfassen</h3>
@@ -1131,7 +1146,7 @@ async function saveEintrag(){
 }
 
 function addBar(){
-  const opts='<option value="">— ohne Zuordnung —</option>'+state.players.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  const opts='<option value="">— ohne Zuordnung —</option>'+playerOptGroups();
   showSheet(`<h3>Bargeld-Bewegung</h3>
     <div class="field"><label>Art</label><select id="f_art" onchange="toggleBarPlayer()">
       <option value="1">Einnahme (+)</option><option value="-1">Ausgabe (−)</option></select></div>
@@ -1166,7 +1181,7 @@ async function saveBar(){
 }
 
 function addAusgabe(){
-  const opts=state.players.filter(p=>p.status!=='coach').map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  const opts=playerOptGroups(null,p=>p.status!=='coach');
   showSheet(`<h3>Ausgabe eintragen</h3>
     <div class="field"><label>Art</label><select id="f_art" onchange="toggleSchiri()">
       <option value="normal">Normale Ausgabe</option>
@@ -1214,7 +1229,7 @@ async function saveAusgabe(){
 }
 
 function addTheke(){
-  const opts='<option value="kasse">Kasse</option>'+state.players.filter(p=>p.status!=='inaktiv').map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  const opts='<option value="kasse">Kasse</option>'+playerOptGroups(null,p=>p.status!=='inaktiv');
   showSheet(`<h3>Theke-Posten</h3>
     <div class="field"><label>Artikel</label><input id="f_a" placeholder="z.B. Bier nach dem Spiel"></div>
     <div class="field"><label>Wer zahlt?</label><select id="f_w">${opts}</select></div>
@@ -1469,6 +1484,7 @@ function doExport(){
     const m2=n=>n.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
     // "Nur dieser Monat": alle Spalten beziehen sich ausschließlich auf den gewählten Monat
     const beitragMonat=p=>(p.status==='aktiv'&&p.months[M])?monatlich(p):0;
+    const offenMonat=p=>einzahlungMonat(p.id,M)-(beitragMonat(p)+strafenNetMonat(p.id,M));
     const rowFn=(p,i)=>{
       const beit=beitragMonat(p);
       const stMon=strafenNetMonat(p.id,M);         // Strafen (+) − Gutschriften (−) im Monat
@@ -1483,13 +1499,17 @@ function doExport(){
         <td class="${offCls}">${m2(offen)}</td></tr>`;
     };
     const haupt=state.players.filter(p=>p.status==='aktiv'||p.status==='coach').sort((a,b)=>a.name.localeCompare(b.name,'de'));
-    const unten=state.players.filter(p=>p.status==='inaktiv'||p.status==='gast').sort((a,b)=>a.name.localeCompare(b.name,'de'));
+    // Gaeste & inaktive Spieler nur listen, wenn im Monat ein Saldo offen bleibt
+    const unten=state.players.filter(p=>(p.status==='inaktiv'||p.status==='gast')&&Math.round(offenMonat(p)*100)!==0)
+      .sort((a,b)=>a.name.localeCompare(b.name,'de'));
     let body=haupt.map((p,i)=>rowFn(p,i)).join('');
     if(unten.length){
       body+=`<tr><td colspan="5" class="subhead">Inaktive Spieler &amp; Gäste</td></tr>`;
       body+=unten.map((p,i)=>rowFn(p,i)).join('');
     }
-    rows=`<div class="ma-head">
+    const zeilen=haupt.length+unten.length+(unten.length?1:0);
+    const maCls='ma-wrap'+(zeilen>26?' ma-compact':'')+(zeilen>34?' ma-tight':'');
+    rows=`<div class="${maCls}"><div class="ma-head">
         <div class="ma-brand"><div class="ma-logo">SVS</div>
           <div><div class="ma-club">SV Straelen · 2. Herren</div><div class="ma-sub">Mannschaftskasse</div></div></div>
         <div class="ma-title"><div class="ma-t1">Monatsabrechnung</div><div class="ma-t2">${monthLabel(M)}</div></div>
@@ -1502,7 +1522,7 @@ function doExport(){
       <div class="paybox"><b>Überweisung an den Kassenwart</b>
         <table class="pb"><tr><td>Name:</td><td>${konto.inhaber}</td><td>PayPal:</td><td><u>${konto.paypal}</u></td></tr>
         <tr><td>IBAN:</td><td>${konto.iban}</td><td colspan="2"><span style="color:#c0392b"><u>Achtung:</u> Immer an „Freunde und Familie"</span></td></tr></table>
-      </div>`;
+      </div></div>`;
   } else if(typ==='strafen'){
     title='Strafen & Gutschriften';
     const items=state.strafen.filter(s=>inRange(s.datum)).sort((a,b)=>a.datum.localeCompare(b.datum));
@@ -1597,16 +1617,34 @@ const EXPORT_CSS = `
   #exDoc table.ma td.subhead{background:#dfe6df;font-weight:700;text-align:left;}
   #exDoc table.ma td.off{font-weight:700;}
   #exDoc table.ma td.off.owe{color:#c0392b;} #exDoc table.ma td.off.cred{color:#1e8e4e;}
+  #exDoc table.ma{table-layout:fixed;}
+  #exDoc table.ma th.name,#exDoc table.ma td.name{width:32%;white-space:normal;word-break:break-word;}
+  #exDoc .ma-compact table.ma th{font-size:10.5px;padding:7px 7px;}
+  #exDoc .ma-compact table.ma td{font-size:11.5px;padding:5px 7px;}
+  #exDoc .ma-compact .ma-head{padding:10px 14px;}
+  #exDoc .ma-tight table.ma th{font-size:9.5px;padding:5px 5px;}
+  #exDoc .ma-tight table.ma td{font-size:10.5px;padding:3.5px 5px;}
   #exDoc .paybox{margin-top:18px;background:#f2f8f4;border:1px solid #cfe3d6;border-radius:8px;padding:14px 18px;font-size:12.5px;}
   #exDoc .paybox .pb{border:0;width:100%;margin-top:8px;}
   #exDoc .paybox .pb td{border:0;padding:4px 8px;font-size:12.5px;}
   @media print{
+    /* Flex-/Scroll-Container aufloesen - sonst druckt nur die erste Seite */
+    html,body{height:auto !important;max-height:none !important;overflow:visible !important;background:#fff !important;}
     body.exporting > *:not(#exportView){display:none !important;}
-    #exportView{position:static !important;background:#fff !important;}
+    #exportView{position:static !important;inset:auto !important;display:block !important;
+      height:auto !important;max-height:none !important;overflow:visible !important;background:#fff !important;}
     #exportView .ex-bar{display:none !important;}
-    #exportView .ex-scroll{overflow:visible !important;padding:0 !important;}
-    #exDoc{box-shadow:none !important;max-width:none !important;margin:0 !important;padding:0 !important;}
-    @page{size:A4 portrait;margin:12mm;}
+    #exportView .ex-scroll{display:block !important;flex:none !important;
+      height:auto !important;max-height:none !important;overflow:visible !important;padding:0 !important;}
+    #exDoc{box-shadow:none !important;max-width:none !important;width:auto !important;margin:0 !important;padding:0 !important;}
+    #exDoc,#exDoc *{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}
+    #exDoc table{page-break-inside:auto;break-inside:auto;}
+    #exDoc thead{display:table-header-group;}
+    #exDoc tfoot{display:table-footer-group;}
+    #exDoc tr{page-break-inside:avoid;break-inside:avoid;}
+    #exDoc .ma-head,#exDoc .paybox{page-break-inside:avoid;break-inside:avoid;}
+    #exDoc .paybox{page-break-before:auto;}
+    @page{size:A4 portrait;margin:10mm;}
   }`;
 function ensureExportStyles(){
   if(document.getElementById('exportStyles')) return;
