@@ -174,6 +174,15 @@
   .s-inaktiv{background:#EFEFF4;color:var(--grau);}
   .s-gast{background:rgba(255,209,0,.25);color:#7a5b00;}
   .s-coach{background:rgba(0,107,63,.12);color:var(--gruen);}
+  .s-ajugend{background:rgba(0,122,255,.13);color:#0a58b5;}
+  .toast{position:fixed;left:50%;bottom:calc(24px + var(--safe-bottom));transform:translateX(-50%);z-index:300;
+    background:#1c1c1e;color:#fff;font-size:14px;font-weight:600;padding:12px 16px;border-radius:12px;max-width:92vw;
+    box-shadow:0 4px 18px rgba(0,0,0,.25);text-align:center;}
+  .toast.err{background:var(--rot);}
+  .sa-err{color:var(--rot);font-size:13px;font-weight:600;min-height:0;margin:0 2px 10px;}
+  .sa-head{display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:#F7F7FA;
+    font-size:12px;font-weight:700;color:var(--grau);text-transform:uppercase;border-bottom:1px solid var(--trenner);}
+  .sa-head button{border:0;background:none;color:var(--gruen);font-size:12px;font-weight:700;cursor:pointer;text-transform:none;}
 
   /* Zahnrad */
   .gear{border:0;background:rgba(255,255,255,.16);color:#fff;width:38px;height:38px;border-radius:11px;
@@ -270,14 +279,21 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
 let currentUser = null;   // angemeldeter Spieler (Datensatz aus players)
 
 /* ---- Datenbank-Hilfen (Schreiben) ---- */
-async function dbInsert(table,row){const{data,error}=await sb.from(table).insert(row).select().single();if(error){alert('Speichern fehlgeschlagen: '+error.message);throw error;}return data;}
-async function dbInsertMany(table,rows){const{data,error}=await sb.from(table).insert(rows).select();if(error){alert('Speichern fehlgeschlagen: '+error.message);throw error;}return data;}
-async function dbUpdate(table,id,patch){const{error}=await sb.from(table).update(patch).eq('id',id);if(error){alert('Aktualisieren fehlgeschlagen: '+error.message);throw error;}}
-async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq('id',id);if(error){alert('Löschen fehlgeschlagen: '+error.message);throw error;}}
+/* Meldung unten einblenden – funktioniert auch dort, wo alert() unterdrückt wird */
+function toast(msg,isErr){
+  let t=document.getElementById('toast'); if(t) t.remove();
+  t=document.createElement('div'); t.id='toast'; t.className='toast'+(isErr?' err':''); t.textContent=msg;
+  document.body.appendChild(t); clearTimeout(toast._t); toast._t=setTimeout(()=>{const x=document.getElementById('toast'); if(x) x.remove();}, isErr?6000:3000);
+}
+function dbFail(what,error){ const m=what+' fehlgeschlagen: '+((error&&error.message)||error); toast(m,true); try{alert(m);}catch(_){} }
+async function dbInsert(table,row){const{data,error}=await sb.from(table).insert(row).select().single();if(error){dbFail('Speichern',error);throw error;}return data;}
+async function dbInsertMany(table,rows){const{data,error}=await sb.from(table).insert(rows).select();if(error){dbFail('Speichern',error);throw error;}return data;}
+async function dbUpdate(table,id,patch){const{error}=await sb.from(table).update(patch).eq('id',id);if(error){dbFail('Aktualisieren',error);throw error;}}
+async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq('id',id);if(error){dbFail('Löschen',error);throw error;}}
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.5';    // App-Version
+const VERSION = '2.6';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
 function heuteDatum(){return new Date().toISOString().slice(0,10);}
@@ -428,8 +444,9 @@ const byName=(a,b)=>a.name.localeCompare(b.name,'de',{sensitivity:'base',numeric
 function playerOptGroups(sel,filter){
   const f=filter||(()=>true);
   return [['Aktive Spieler',p=>p.status==='aktiv'],
+          ['A-Jugend',p=>p.status==='ajugend'],
           ['Trainer / Coaches',p=>p.status==='coach'],
-          ['Inaktive Spieler & Gäste',p=>p.status==='inaktiv'||p.status==='gast']]
+          ['Inaktive Spieler & Gäste',p=>!['aktiv','ajugend','coach'].includes(p.status)]]
     .map(([label,test])=>{
       const ps=state.players.filter(p=>f(p)&&test(p)).sort(byName);
       if(!ps.length) return '';
@@ -606,7 +623,7 @@ function zahlungCard(){
 function viewUebersicht(){
   // Aktive + Coaches immer; Inaktive & Gäste nur, wenn ihr Saldo ungleich 0 ist
   const all = state.players
-    .filter(p=> p.status==='aktiv' || p.status==='coach' || ((p.status==='inaktiv'||p.status==='gast') && playerSaldo(p.id)!==0))
+    .filter(p=> p.status==='aktiv' || p.status==='coach' || ((p.status==='inaktiv'||p.status==='gast'||p.status==='ajugend') && playerSaldo(p.id)!==0))
     .map(p=>({p,saldo:playerSaldo(p.id)})).sort((a,b)=>b.saldo-a.saldo);
   const zahlung = role!=='kassenwart' ? zahlungCard() : '';
   // Spieler: Zahlungswege + Saldenliste, kein Kassenstand
@@ -666,7 +683,8 @@ function openHistorie(pid){
     <button class="btn sec" style="margin-top:14px" onclick="closeSheet()">Schließen</button>`);
 }
 
-function statusLabel(s){return {aktiv:'Aktiv',inaktiv:'Inaktiv',gast:'Gast',coach:'Coach'}[s];}
+const STATUS_LIST=['aktiv','ajugend','inaktiv','gast','coach'];
+function statusLabel(s){return {aktiv:'Aktiv',ajugend:'A-Jugend',inaktiv:'Inaktiv',gast:'Gast',coach:'Coach'}[s]||(s?String(s):'—');}
 
 function row(title,sub,amount,cls,extra=''){
   return `<li class="row"><div class="ava">${initials(title)}</div>
@@ -743,7 +761,7 @@ function listEinnahmen(){
     <p class="note">Einnahmen werden monatlich je Spieler erfasst – Eingabe nur für den Kassenwart.</p>`;
   const m = einnahmeMonat, feld = einnahmeKonto;
   const aktive = state.players.filter(p=>p.status==='aktiv'||p.status==='coach').sort(byName);
-  const inakt  = state.players.filter(p=>p.status==='inaktiv'||p.status==='gast').sort(byName);
+  const inakt  = state.players.filter(p=>p.status!=='aktiv'&&p.status!=='coach').sort(byName);
   const getE = pid => state.einnahmen.find(e=>e.playerId===pid&&e.monat===m);
   const cell = pid => {const e=getE(pid);const v=e&&e[feld]?e[feld]:'';
     return `<input type="number" inputmode="decimal" class="ein-in" value="${v}" placeholder="0,00"
@@ -755,7 +773,7 @@ function listEinnahmen(){
   const inaktSum = inakt.reduce((s,p)=>{const e=getE(p.id);return s+(e?e[feld]||0:0);},0);
   const inaktBlock = inakt.length ? `
     <div class="sec-title" onclick="toggleInaktivEin()" style="display:flex;justify-content:space-between;cursor:pointer">
-      <span>${einZeigeInaktiv?'▾':'▸'} Inaktive &amp; Gäste (${inakt.length})</span>
+      <span>${einZeigeInaktiv?'▾':'▸'} A-Jugend, Inaktive &amp; Gäste (${inakt.length})</span>
       <span style="text-transform:none;color:var(--text);font-weight:700">${eur(inaktSum)}</span></div>
     ${einZeigeInaktiv?`<div class="card"><ul class="list">${inakt.map(p=>`<li class="row"><div class="ava" style="background:var(--grau)">${initials(p.name)}</div>
       <div class="r-main"><div class="r-title">${p.name}</div><div class="r-sub">${statusLabel(p.status)}</div></div>
@@ -879,7 +897,7 @@ function listTheke(){
 
 function viewSpieler(){
   const can=canEdit('spieler');
-  const groups=[['aktiv','Aktive Spieler (zahlen Beitrag)'],['inaktiv','Inaktive Spieler'],['gast','Gäste'],['coach','Trainer / Coaches']];
+  const groups=[['aktiv','Aktive Spieler (zahlen Beitrag)'],['ajugend','A-Jugend (kein Beitrag)'],['inaktiv','Inaktive Spieler'],['gast','Gäste'],['coach','Trainer / Coaches']];
   return groups.map(([st,label])=>{
     const ps=state.players.filter(p=>p.status===st).sort(byName);
     if(!ps.length) return '';
@@ -1060,23 +1078,25 @@ let entryTyp='strafe';
 const val=id=>{const el=document.getElementById(id);return el?el.value:undefined;};
 function addStrafe(){ entryTyp='strafe'; openEintrag({}); }
 function setEntryTyp(t){
-  const prev={pid:val('f_p'),betrag:val('f_b'),datum:val('f_d'),grund:val('f_gt'),anm:val('f_anm')};
+  const prev={pid:val('f_p'),betrag:val('f_b'),datum:val('f_d'),grund:val('f_gt'),anm:val('f_anm'),kat:val('f_g')};
   entryTyp=t; openEintrag(prev);
 }
 function openEintrag(pre){
   pre=pre||{};
   const opts=playerOptGroups(pre.pid);
-  const kat=state.katalog.map(k=>`<option value="${k.betrag}">${k.name} (${eur(k.betrag)})</option>`).join('');
-  const betrag = pre.betrag!=null?pre.betrag:(entryTyp==='strafe'?state.katalog[0].betrag:10);
+  const kat=state.katalog.map((k,i)=>`<option value="k${i}" ${pre.kat==='k'+i?'selected':''}>${k.name} (${eur(k.betrag)})</option>`).join('')
+    +`<option value="frei" ${pre.kat==='frei'?'selected':''}>✏️ Individueller Grund …</option>`;
+  const frei = pre.kat==='frei';
+  const betrag = pre.betrag!=null?pre.betrag:(entryTyp==='strafe'&&state.katalog[0]?state.katalog[0].betrag:10);
   showSheet(`<h3>Eintrag erfassen</h3>
     <div class="seg" style="margin-bottom:16px">
       <button class="${entryTyp==='strafe'?'active':''}" onclick="setEntryTyp('strafe')">⚠️ Strafe</button>
       <button class="${entryTyp==='gutschrift'?'active':''}" onclick="setEntryTyp('gutschrift')">＋ Gutschrift</button></div>
     <div class="field"><label>Spieler</label><select id="f_p">${opts}</select></div>
     <div class="field" style="display:${entryTyp==='strafe'?'block':'none'}"><label>Grund (aus Katalog)</label>
-      <select id="f_g" onchange="document.getElementById('f_b').value=this.value">${kat}</select></div>
-    <div class="field" style="display:${entryTyp==='gutschrift'?'block':'none'}"><label>Grund (frei eingeben)</label>
-      <input id="f_gt" value="${pre.grund||''}" placeholder="z.B. Auslage / aus Kasse bezahlt"></div>
+      <select id="f_g" onchange="katChange(this.value)">${kat}</select></div>
+    <div class="field" id="f_gt_wrap" style="display:${entryTyp==='gutschrift'||frei?'block':'none'}"><label>${entryTyp==='strafe'?'Individueller Grund':'Grund (frei eingeben)'}</label>
+      <input id="f_gt" value="${(pre.grund||'').replace(/"/g,'&quot;')}" placeholder="${entryTyp==='strafe'?'z.B. Trikot vergessen':'z.B. Auslage / aus Kasse bezahlt'}"></div>
     <div class="field"><label>Betrag €</label><input id="f_b" type="number" value="${betrag}"></div>
     <div class="field"><label>Anmerkung (optional)</label><input id="f_anm" value="${pre.anm||''}" placeholder="z.B. 3 Minuten zu spät"></div>
     <div class="field"><label>Datum</label><input id="f_d" type="date" value="${pre.datum||heuteDatum()}"></div>
@@ -1085,57 +1105,157 @@ function openEintrag(pre){
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
 }
 
+/* Katalog-Auswahl im Einzel-Eintrag */
+function katChange(v){
+  const w=document.getElementById('f_gt_wrap');
+  if(v==='frei'){ w.style.display='block'; setTimeout(()=>document.getElementById('f_gt').focus(),30); }
+  else { w.style.display='none'; const k=state.katalog[+v.slice(1)]; if(k) document.getElementById('f_b').value=k.betrag; }
+}
+
 /* ---- Sammelstrafe / Sonderbeitrag für mehrere Spieler ---- */
-let sammelSel={};
+let sammelSel=new Set();
+const SAMMEL_GRUPPEN=[['aktiv','Aktive Spieler'],['ajugend','A-Jugend'],['coach','Trainer / Coaches'],['inaktiv','Inaktive Spieler'],['gast','Gäste']];
+function sammelGruppe(p){ return SAMMEL_GRUPPEN.some(([st])=>st===p.status)?p.status:'gast'; }
 function openSammel(){
-  sammelSel={};
+  sammelSel=new Set();
+  const kat=state.katalog.map((k,i)=>`<option value="k${i}">${k.name} (${eur(k.betrag)})</option>`).join('');
   showSheet(`<h3>Sammelstrafe / Sonderbeitrag</h3>
     <div class="field"><label>Empfänger</label><select id="sa_ziel" onchange="renderSammelList()">
       <option value="aktive">Alle aktiven Spieler</option>
+      <option value="aktive_aj">Aktive + A-Jugend</option>
+      <option value="ajugend">Nur A-Jugend</option>
       <option value="coaches">Nur Coaches</option>
       <option value="einzeln">Individuell auswählen</option></select></div>
     <div id="sa_list"></div>
-    <div class="field"><label>Grund</label><input id="sa_grund" placeholder="z.B. Aufstiegsfeier, Sonderbeitrag"></div>
-    <div class="field"><label>Betrag € je Spieler</label><input id="sa_b" type="number" value="10"></div>
-    <div class="field"><label>Datum</label><input id="sa_d" type="date" value="2026-08-21"></div>
-    <button class="btn" onclick="saveSammel()">Für alle eintragen</button>
+    <div class="field"><label>Grund</label><select id="sa_kat" onchange="sammelKat(this.value)">
+      <option value="frei">✏️ Individueller Grund …</option>${kat}</select></div>
+    <div class="field" id="sa_grund_wrap"><label>Individueller Grund</label><input id="sa_grund" placeholder="z.B. Aufstiegsfeier, Sonderbeitrag"></div>
+    <div class="field"><label>Betrag € je Spieler</label><input id="sa_b" type="number" inputmode="decimal" value="10" oninput="sammelBtn()"></div>
+    <div class="field"><label>Datum</label><input id="sa_d" type="date" value="${heuteDatum()}"></div>
+    <div class="sa-err" id="sa_err"></div>
+    <button class="btn" id="sa_save" onclick="saveSammel()">Eintragen</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
   renderSammelList();
+}
+function sammelKat(v){
+  document.getElementById('sa_grund_wrap').style.display = v==='frei'?'block':'none';
+  const k = v!=='frei' ? state.katalog[+v.slice(1)] : null;
+  if(k) document.getElementById('sa_b').value=k.betrag;
+  sammelBtn();
+}
+function sammelTargets(){
+  const zEl=document.getElementById('sa_ziel'); const ziel=zEl?zEl.value:'aktive';
+  let t;
+  if(ziel==='aktive') t=state.players.filter(p=>p.status==='aktiv');
+  else if(ziel==='aktive_aj') t=state.players.filter(p=>p.status==='aktiv'||p.status==='ajugend');
+  else if(ziel==='ajugend') t=state.players.filter(p=>p.status==='ajugend');
+  else if(ziel==='coaches') t=state.players.filter(p=>p.status==='coach');
+  else t=state.players.filter(p=>sammelSel.has(String(p.id)));
+  return t.slice().sort(byName);
+}
+function sammelBtn(){
+  const b=document.getElementById('sa_save'); if(!b) return;
+  const n=sammelTargets().length, betrag=+(document.getElementById('sa_b').value||0);
+  b.textContent = n ? `Für ${n} Spieler eintragen (${eur(n*betrag)})` : 'Eintragen – noch keine Spieler gewählt';
+  const e=document.getElementById('sa_err'); if(e) e.textContent='';
 }
 function renderSammelList(){
   const ziel=document.getElementById('sa_ziel').value, el=document.getElementById('sa_list');
   if(ziel==='einzeln'){
-    el.innerHTML=`<div class="field"><label>Spieler auswählen</label><div class="card"><ul class="list">
-      ${state.players.map(p=>`<li class="row tap" onclick="toggleSammel(${p.id})">
+    el.innerHTML=`<div class="field"><label>Spieler auswählen</label><div class="card">${SAMMEL_GRUPPEN.map(([st,label])=>{
+      const ps=state.players.filter(p=>sammelGruppe(p)===st).sort(byName);
+      if(!ps.length) return '';
+      return `<div class="sa-head"><span>${label} (${ps.length})</span><button type="button" data-grp="${st}" onclick="sammelAlle(this.dataset.grp)">alle / keine</button></div>
+      <ul class="list">${ps.map(p=>{const on=sammelSel.has(String(p.id));
+        return `<li class="row tap" data-pid="${p.id}" onclick="toggleSammel(this.dataset.pid)">
         <div class="ava">${initials(p.name)}</div>
         <div class="r-main"><div class="r-title">${p.name}</div><div class="r-sub">${statusLabel(p.status)}</div></div>
-        <div class="r-right"><span class="pill ${sammelSel[p.id]?'paid':'grey'}" id="sa_chip_${p.id}">${sammelSel[p.id]?'✓ ausgewählt':'+ wählen'}</span></div></li>`).join('')}
-    </ul></div></div>`;
-  } else el.innerHTML='';
+        <div class="r-right"><span class="pill ${on?'paid':'grey'}" data-chip="${p.id}">${on?'✓ ausgewählt':'+ wählen'}</span></div></li>`;}).join('')}</ul>`;
+    }).join('')}</div></div>`;
+  } else {
+    const t=sammelTargets();
+    el.innerHTML=`<p class="note" style="margin:-4px 4px 12px">${t.length} Spieler: ${t.map(p=>p.name).join(', ')||'—'}</p>`;
+  }
+  sammelBtn();
 }
-function toggleSammel(id){sammelSel[id]=!sammelSel[id];const c=document.getElementById('sa_chip_'+id);
-  if(c){c.className='pill '+(sammelSel[id]?'paid':'grey');c.textContent=sammelSel[id]?'✓ ausgewählt':'+ wählen';}}
+function sammelChip(id){
+  const c=document.querySelector(`[data-chip="${id}"]`); const on=sammelSel.has(String(id));
+  if(c){ c.className='pill '+(on?'paid':'grey'); c.textContent=on?'✓ ausgewählt':'+ wählen'; }
+}
+function toggleSammel(id){ id=String(id); if(sammelSel.has(id)) sammelSel.delete(id); else sammelSel.add(id); sammelChip(id); sammelBtn(); }
+function sammelAlle(st){
+  const ps=state.players.filter(p=>sammelGruppe(p)===st);
+  const alleAn=ps.every(p=>sammelSel.has(String(p.id)));
+  ps.forEach(p=>{ if(alleAn) sammelSel.delete(String(p.id)); else sammelSel.add(String(p.id)); sammelChip(p.id); });
+  sammelBtn();
+}
 async function saveSammel(){
-  const ziel=document.getElementById('sa_ziel').value;
-  const grund=document.getElementById('sa_grund').value||'Sammelstrafe';
-  const betrag=+document.getElementById('sa_b').value, datum=document.getElementById('sa_d').value;
-  let targets=[];
-  if(ziel==='aktive') targets=state.players.filter(p=>p.status==='aktiv');
-  else if(ziel==='coaches') targets=state.players.filter(p=>p.status==='coach');
-  else targets=state.players.filter(p=>sammelSel[p.id]);
-  if(!targets.length){alert('Keine Spieler ausgewählt.');return;}
+  const errEl=document.getElementById('sa_err'), btn=document.getElementById('sa_save');
+  const fehler=(m,laut)=>{ if(errEl) errEl.textContent=m; if(laut) toast(m,true); };
   try{
+    const kv=document.getElementById('sa_kat').value;
+    const grund = kv==='frei' ? (document.getElementById('sa_grund').value||'').trim() : state.katalog[+kv.slice(1)].name;
+    const betrag=+String(document.getElementById('sa_b').value||'').replace(',','.'), datum=document.getElementById('sa_d').value;
+    const targets=sammelTargets();
+    if(!targets.length) return fehler('Keine Spieler ausgewählt.');
+    if(!grund) return fehler('Bitte einen Grund eingeben.');
+    if(!(betrag>0)) return fehler('Bitte einen Betrag größer 0 eingeben.');
+    if(!datum) return fehler('Bitte ein Datum wählen.');
+    btn.disabled=true; btn.textContent='Speichere …';
     const ev=(currentUser&&currentUser.name)||null;
     const rows=await dbInsertMany('strafen', targets.map(p=>({player_id:p.id,typ:'strafe',grund,betrag,datum,erfasst_von:ev})));
-    (rows||[]).forEach(r=>state.strafen.push({id:r.id,playerId:r.player_id,typ:'strafe',grund:r.grund,betrag:Number(r.betrag),datum:r.datum,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
-    closeSheet();render();
-  }catch(e){}
+    const neu=(rows||[]).map(r=>({id:r.id,playerId:r.player_id,typ:'strafe',grund:r.grund,betrag:Number(r.betrag),datum:r.datum,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
+    neu.forEach(x=>state.strafen.push(x));
+    render();
+    sammelErgebnis(neu.length?neu:targets.map(p=>({playerId:p.id,grund,betrag,datum})), grund, datum);
+  }catch(e){
+    fehler('Speichern fehlgeschlagen: '+((e&&e.message)||e), true);
+    if(btn){ btn.disabled=false; sammelBtn(); }
+  }
+}
+/* Bestätigung nach dem Speichern – mit PDF-Export */
+let sammelLetzte=null;
+function sammelErgebnis(items, grund, datum){
+  sammelLetzte={items,grund,datum};
+  const sum=items.reduce((a,x)=>a+x.betrag,0);
+  showSheet(`<h3>✓ Eingetragen</h3>
+    <p class="note" style="margin:0 0 12px">${grund.replace(/</g,'&lt;')} · ${dt(datum)} · ${items.length} Spieler · Summe <b>${eur(sum)}</b></p>
+    <button class="btn" onclick="sammelPdf(sammelLetzte)">📄 Als PDF-Liste exportieren</button>
+    <button class="btn sec" onclick="closeSheet()">Fertig</button>`);
+}
+/* Sammelstrafen aus den vorhandenen Einträgen erkennen (gleicher Grund, Datum und Speicherzeitpunkt) */
+function sammelBatches(){
+  const m=new Map();
+  state.strafen.filter(s=>s.typ==='strafe').forEach(s=>{
+    const k=s.grund+'|'+s.datum+'|'+(s.createdAt||'').slice(0,19);
+    if(!m.has(k)) m.set(k,{grund:s.grund,datum:s.datum,items:[]}); m.get(k).items.push(s);
+  });
+  return [...m.values()].filter(b=>b.items.length>1).sort((a,b)=>b.datum.localeCompare(a.datum));
+}
+function sammelPdf(b){
+  if(!b) return;
+  const esc=t=>String(t).replace(/</g,'&lt;');
+  const items=b.items.map(x=>({name:(player(x.playerId)||{}).name||'—',betrag:x.betrag})).sort((a,c)=>a.name.localeCompare(c.name,'de'));
+  const sum=items.reduce((a,x)=>a+x.betrag,0);
+  const [y,mo,d]=b.datum.split('-');
+  const doc=`<div class="head"><h1>SV Straelen · 2. Herren</h1>
+      <div class="meta">Sammelstrafe / Sonderbeitrag<br>Datum: ${d}.${mo}.${y}</div></div>
+    <h2>${esc(b.grund)}</h2>
+    <table><thead><tr><th>Spieler</th><th class="r">Beitrag</th></tr></thead>
+      <tbody>${items.map(x=>`<tr><td>${esc(x.name)}</td><td class="r">${eur(x.betrag)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr class="sum"><td><b>Anzahl Spieler</b></td><td class="r"><b>${items.length}</b></td></tr>
+        <tr class="sum"><td><b>Summe Beiträge</b></td><td class="r"><b>${eur(sum)}</b></td></tr></tfoot></table>
+    <p style="margin-top:34px;color:#999;font-size:11px">Erstellt am ${new Date().toLocaleDateString('de-DE')} · Mannschaftskasse 2. Herren · v${VERSION}</p>`;
+  openExportView('Sammelstrafe', doc);
 }
 async function saveEintrag(){
   const pid=+document.getElementById('f_p').value;
   let grund;
-  if(entryTyp==='strafe') grund=document.getElementById('f_g').selectedOptions[0].textContent.replace(/ \(.*\)/,'');
-  else grund=document.getElementById('f_gt').value||'Gutschrift';
+  const kv=document.getElementById('f_g').value;
+  if(entryTyp==='strafe' && kv!=='frei') grund=state.katalog[+kv.slice(1)].name;
+  else grund=(document.getElementById('f_gt').value||'').trim();
+  if(!grund){ if(entryTyp==='gutschrift') grund='Gutschrift'; else { toast('Bitte einen Grund eingeben.',true); document.getElementById('f_gt').focus(); return; } }
+  if(!pid){ toast('Bitte einen Spieler wählen.',true); return; }
   const betrag=+document.getElementById('f_b').value, datum=document.getElementById('f_d').value;
   const anmerkung=(document.getElementById('f_anm').value||'').trim()||null;
   try{
@@ -1287,7 +1407,7 @@ function addSpieler(){
   showSheet(`<h3>Spieler anlegen</h3>
     <div class="field"><label>Name</label><input id="f_n" placeholder="Vor- und Nachname"></div>
     <div class="field"><label>Status</label><select id="f_s">
-      <option value="aktiv">Aktiv</option><option value="inaktiv">Inaktiv</option>
+      <option value="aktiv">Aktiv</option><option value="ajugend">A-Jugend</option><option value="inaktiv">Inaktiv</option>
       <option value="gast">Gast</option><option value="coach">Coach</option></select></div>
     <button class="btn" onclick="saveSpieler()">Speichern</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
@@ -1312,7 +1432,7 @@ function openPlayer(id){
       <h3 style="margin:0">${p.name}</h3>
       <button onclick="openPlayerEdit(${id})" title="Name / Login / Passwort" style="border:0;background:#EFEFF4;color:var(--gruen);width:38px;height:38px;border-radius:11px;font-size:18px;cursor:pointer">🔧</button></div>
     <div class="field"><label>Status</label><select id="f_s" onchange="setStatus(${id},this.value)">
-      ${['aktiv','inaktiv','gast','coach'].map(s=>`<option value="${s}" ${p.status===s?'selected':''}>${statusLabel(s)}</option>`).join('')}</select></div>
+      ${STATUS_LIST.map(s=>`<option value="${s}" ${p.status===s?'selected':''}>${statusLabel(s)}</option>`).join('')}</select></div>
     <div class="field"><label>Beitragsart</label><select id="f_art2" onchange="setArt(${id},this.value)">
       <option value="beides" ${p.art==='beides'?'selected':''}>Monats- + Mannschaftsbeitrag (${eur(MB+MMB)}/Monat)</option>
       <option value="monat" ${p.art==='monat'?'selected':''}>nur Monatsbeitrag (${eur(MB)}/Monat)</option>
@@ -1379,7 +1499,9 @@ async function passwortReset(id){
   try{ await sb.rpc('reset_player',{p_id:id}); p.angemeldet=false; alert('Zurückgesetzt.\nLogin: '+p.login+'\nPasswort: Saison2026-27'); }catch(e){ alert('Fehler: '+(e.message||e)); }
 }
 async function toggleMonth(k){const p=player(editPid);if(p.status!=='aktiv')return;p.months[k]=!p.months[k];refreshPlayerSheet();try{await dbUpdate('players',p.id,{months:p.months});}catch(e){}}
-async function setStatus(id,v){const p=player(id);p.status=v;refreshPlayerSheet();try{await dbUpdate('players',id,{status:v});}catch(e){}}
+async function setStatus(id,v){const p=player(id);const alt=p.status;p.status=v;refreshPlayerSheet();
+  try{await dbUpdate('players',id,{status:v}); toast(p.name+': Status „'+statusLabel(v)+'" gespeichert');}
+  catch(e){p.status=alt;refreshPlayerSheet();render();}}
 async function setArt(id,v){const p=player(id);p.art=v;refreshPlayerSheet();try{await dbUpdate('players',id,{art:v});}catch(e){}}
 async function setRoleEdit(id,v){const p=player(id);p.role=v;try{await dbUpdate('players',id,{role:v});}catch(e){}}
 function refreshPlayerSheet(){
@@ -1457,7 +1579,10 @@ function openExport(){
       <option value="spieler">Spielerabrechnung (je Spieler, mit IBAN & PayPal)</option>
       <option value="uebersicht">Übersicht (Kassenstand & Salden)</option>
       <option value="strafen">Strafen & Gutschriften</option>
-      <option value="schiri">Schiedsrichterabrechnungen</option></select></div>
+      <option value="schiri">Schiedsrichterabrechnungen</option>
+      <option value="sammel">Sammelstrafe / Sonderbeitrag (Liste)</option></select></div>
+    <div class="field" id="ex_f_sammel" style="display:none"><label>Sammelstrafe</label><select id="ex_sammel">${
+      sammelBatches().map((b,i)=>`<option value="${i}">${dt(b.datum)}${b.datum.slice(0,4)} · ${b.grund.replace(/</g,'&lt;')} (${b.items.length} Spieler)</option>`).join('')||'<option value="">– noch keine –</option>'}</select></div>
     <div class="field" id="ex_f_monat"><label>Monat</label><input id="ex_monat" type="month" value="${clampSaison(HEUTE)}"></div>
     <div class="field" id="ex_f_von" style="display:none"><label>Von Monat</label><input id="ex_von" type="month" value="2026-07"></div>
     <div class="field" id="ex_f_bis" style="display:none"><label>Bis Monat</label><input id="ex_bis" type="month" value="${HEUTE}"></div>
@@ -1465,14 +1590,17 @@ function openExport(){
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
 }
 function exToggleFields(){
-  const monat = document.getElementById('ex_typ').value==='monat';
+  const typ=document.getElementById('ex_typ').value, monat = typ==='monat', sam = typ==='sammel';
   const set=(id,show)=>{const el=document.getElementById(id); if(el) el.style.display = show?'block':'none';};
   set('ex_f_monat', monat);
-  set('ex_f_von', !monat);
-  set('ex_f_bis', !monat);
+  set('ex_f_von', !monat&&!sam);
+  set('ex_f_bis', !monat&&!sam);
+  set('ex_f_sammel', sam);
 }
 function doExport(){
   const typ=document.getElementById('ex_typ').value;
+  if(typ==='sammel'){ const v=document.getElementById('ex_sammel').value; if(v===''){toast('Noch keine Sammelstrafe vorhanden.',true);return;}
+    return sammelPdf(sammelBatches()[+v]); }
   let von,bis;
   if(typ==='monat'){const M0=document.getElementById('ex_monat').value; von=M0; bis=M0;}
   else {von=document.getElementById('ex_von').value; bis=document.getElementById('ex_bis').value;}
@@ -1500,11 +1628,11 @@ function doExport(){
     };
     const haupt=state.players.filter(p=>p.status==='aktiv'||p.status==='coach').sort((a,b)=>a.name.localeCompare(b.name,'de'));
     // Gaeste & inaktive Spieler nur listen, wenn im Monat ein Saldo offen bleibt
-    const unten=state.players.filter(p=>(p.status==='inaktiv'||p.status==='gast')&&Math.round(offenMonat(p)*100)!==0)
+    const unten=state.players.filter(p=>p.status!=='aktiv'&&p.status!=='coach'&&Math.round(offenMonat(p)*100)!==0)
       .sort((a,b)=>a.name.localeCompare(b.name,'de'));
     let body=haupt.map((p,i)=>rowFn(p,i)).join('');
     if(unten.length){
-      body+=`<tr><td colspan="5" class="subhead">Inaktive Spieler &amp; Gäste</td></tr>`;
+      body+=`<tr><td colspan="5" class="subhead">A-Jugend, Inaktive Spieler &amp; Gäste</td></tr>`;
       body+=unten.map((p,i)=>rowFn(p,i)).join('');
     }
     const zeilen=haupt.length+unten.length+(unten.length?1:0);
@@ -1652,7 +1780,7 @@ function ensureExportStyles(){
   document.head.appendChild(st);
 }
 function openExportView(title, html){
-  closeSheet(); closeExportView(); ensureExportStyles();
+  closeSheet(); closeExportView(); ensureExportStyles(); {const t=document.getElementById('toast'); if(t) t.remove();}
   const ov=document.createElement('div'); ov.id='exportView';
   ov.innerHTML=`<div class="ex-bar">
       <button class="ex-btn" onclick="closeExportView()">‹ Zurück</button>
