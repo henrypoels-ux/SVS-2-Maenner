@@ -293,7 +293,7 @@ async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq(
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.6';    // App-Version
+const VERSION = '2.7';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
 function heuteDatum(){return new Date().toISOString().slice(0,10);}
@@ -697,7 +697,9 @@ function viewStrafen(){
   const head = (!can&&role==='spieler') ? `<div style="margin-bottom:12px"><span class="lock">🔒 Nur Lesezugriff</span></div>` : '';
   const filterBtns = currentUser ? `<div class="seg" style="margin-bottom:14px">
     <button class="${strafenFilter==='alle'?'active':''}" onclick="setStrafenFilter('alle')">Alle</button>
-    <button class="${strafenFilter==='meine'?'active':''}" onclick="setStrafenFilter('meine')">Nur meine</button></div>` : '';
+    <button class="${strafenFilter==='meine'?'active':''}" onclick="setStrafenFilter('meine')">Nur meine</button>
+    <button class="${strafenFilter==='sammel'?'active':''}" onclick="setStrafenFilter('sammel')">Sammelstrafen</button></div>` : '';
+  if(strafenFilter==='sammel') return head+filterBtns+viewSammelListe(can);
   let items = state.strafen;
   if(strafenFilter==='meine' && currentUser) items = items.filter(s=>s.playerId===currentUser.id);
   const groups = byMonth(items);
@@ -734,6 +736,8 @@ function openStrafeEdit(id){
     <div class="field"><label>Grund</label><input id="se_g" value="${esc(s.grund)}"></div>
     <div class="field"><label>Betrag €</label><input id="se_b" type="number" value="${s.betrag}"></div>
     <div class="field"><label>Anmerkung (optional)</label><input id="se_a" value="${esc(s.anmerkung)}" placeholder="z.B. 3 Minuten zu spät"></div>
+    ${(()=>{const b=sammelBatchOf(s); return b?`<p class="note" style="margin:0 0 12px">Gehört zur Sammelstrafe „${b.grund.replace(/</g,'&lt;')}" (${b.items.length} Spieler).</p>
+      <button class="btn sec" style="margin-bottom:8px" data-k="${encodeURIComponent(b.key)}" onclick="openSammelDetail(decodeURIComponent(this.dataset.k))">👥 Ganze Sammelstrafe bearbeiten</button>`:'';})()}
     <button class="btn" onclick="saveStrafeEdit(${id})">Speichern</button>
     <button class="btn" style="margin-top:8px;background:var(--rot)" onclick="closeSheet();deleteStrafe(${id})">Löschen</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
@@ -1207,7 +1211,8 @@ async function saveSammel(){
     const neu=(rows||[]).map(r=>({id:r.id,playerId:r.player_id,typ:'strafe',grund:r.grund,betrag:Number(r.betrag),datum:r.datum,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
     neu.forEach(x=>state.strafen.push(x));
     render();
-    sammelErgebnis(neu.length?neu:targets.map(p=>({playerId:p.id,grund,betrag,datum})), grund, datum);
+    if(neu.length){ tab='strafen'; strafenFilter='sammel'; render(); openSammelDetail(sammelKey(neu[0]), true); }
+    else sammelErgebnis(targets.map(p=>({playerId:p.id,grund,betrag,datum})), grund, datum);
   }catch(e){
     fehler('Speichern fehlgeschlagen: '+((e&&e.message)||e), true);
     if(btn){ btn.disabled=false; sammelBtn(); }
@@ -1224,13 +1229,134 @@ function sammelErgebnis(items, grund, datum){
     <button class="btn sec" onclick="closeSheet()">Fertig</button>`);
 }
 /* Sammelstrafen aus den vorhandenen Einträgen erkennen (gleicher Grund, Datum und Speicherzeitpunkt) */
+/* Kennung: Grund | Datum | Speicherzeitpunkt. Nachträglich ergänzte Spieler bekommen denselben
+   Speicherzeitpunkt, damit sie zur gleichen Sammelstrafe gehören (keine Datenbank-Änderung nötig). */
+function sammelKey(s){ return s.grund+'|'+s.datum+'|'+(s.createdAt||'').slice(0,19); }
 function sammelBatches(){
   const m=new Map();
-  state.strafen.filter(s=>s.typ==='strafe').forEach(s=>{
-    const k=s.grund+'|'+s.datum+'|'+(s.createdAt||'').slice(0,19);
-    if(!m.has(k)) m.set(k,{grund:s.grund,datum:s.datum,items:[]}); m.get(k).items.push(s);
+  state.strafen.filter(s=>s.typ==='strafe'&&!s.refTheke&&!s.refAusgabe).forEach(s=>{
+    const k=sammelKey(s);
+    if(!m.has(k)) m.set(k,{key:k,grund:s.grund,datum:s.datum,createdAt:s.createdAt,items:[]}); m.get(k).items.push(s);
   });
-  return [...m.values()].filter(b=>b.items.length>1).sort((a,b)=>b.datum.localeCompare(a.datum));
+  return [...m.values()].filter(b=>b.items.length>1).sort((a,b)=>b.datum.localeCompare(a.datum)||(b.createdAt||'').localeCompare(a.createdAt||''));
+}
+function sammelBatch(key){ const m=new Map(); state.strafen.filter(s=>s.typ==='strafe'&&sammelKey(s)===key).forEach(s=>m.set(s.id,s));
+  const items=[...m.values()]; if(!items.length) return null;
+  return {key,grund:items[0].grund,datum:items[0].datum,createdAt:items[0].createdAt,items}; }
+function sammelBatchOf(s){ if(s.typ!=='strafe') return null; const b=sammelBatch(sammelKey(s)); return b&&b.items.length>1?b:null; }
+const escH=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const fullDate=d=>{const [y,m,t]=d.split('-');return `${t}.${m}.${y}`;};
+
+/* ---- Bereich „Sammelstrafen" im Strafen-Tab ---- */
+function viewSammelListe(can){
+  const bs=sammelBatches();
+  const neuBtn = can ? `<button class="btn" style="margin:0 0 14px" onclick="openSammel()">＋ Neue Sammelstrafe / Sonderbeitrag</button>` : '';
+  if(!bs.length) return neuBtn+`<div class="empty">Noch keine Sammelstrafen</div>`;
+  return neuBtn+`<div class="card"><ul class="list">${bs.map(b=>{
+    const sum=b.items.reduce((a,x)=>a+x.betrag,0);
+    return `<li class="row tap" data-k="${encodeURIComponent(b.key)}" onclick="openSammelDetail(decodeURIComponent(this.dataset.k))">
+      <div class="ava">👥</div>
+      <div class="r-main"><div class="r-title">${escH(b.grund)}</div><div class="r-sub">${fullDate(b.datum)} · ${b.items.length} Spieler</div></div>
+      <div class="r-right"><div class="amount">${eur(sum)}</div><span class="chev">›</span></div></li>`;}).join('')}</ul></div>
+    <p class="note">Antippen zum Ansehen, Ändern, Spieler ergänzen/entfernen oder als PDF exportieren.</p>`;
+}
+let sammelOffen=null, sammelDelArm=null;
+function openSammelDetail(key, neu){
+  const b=sammelBatch(key); if(!b){ closeSheet(); render(); return; }
+  sammelOffen=b.key; sammelDelArm=null;
+  const can=canEdit('strafen');
+  const items=b.items.slice().sort((x,y)=>((player(x.playerId)||{}).name||'').localeCompare((player(y.playerId)||{}).name||'','de'));
+  const sum=items.reduce((a,x)=>a+x.betrag,0);
+  const betr=items[0].betrag;
+  const kopf = neu ? `<h3>✓ Sammelstrafe eingetragen</h3>` : `<h3>Sammelstrafe</h3>`;
+  const felder = can ? `
+    <div class="field"><label>Grund</label><input id="sd_g" value="${escH(b.grund)}"></div>
+    <div class="field"><label>Betrag € je Spieler</label><input id="sd_b" type="number" inputmode="decimal" value="${betr}"></div>
+    <div class="field"><label>Datum</label><input id="sd_d" type="date" value="${b.datum}"></div>
+    <button class="btn sec" onclick="saveSammelDetail()">Änderungen für alle übernehmen</button>` :
+    `<p class="note" style="margin:0 0 12px">${escH(b.grund)} · ${fullDate(b.datum)}</p>`;
+  const liste = items.map(s=>{const p=player(s.playerId);
+    return `<li class="row"><div class="ava">${p?initials(p.name):'?'}</div>
+      <div class="r-main"><div class="r-title">${p?escH(p.name):'—'}</div><div class="r-sub">${p?statusLabel(p.status):''}</div></div>
+      <div class="r-right" style="flex-direction:row;align-items:center;gap:8px"><div class="amount">${eur(s.betrag)}</div>
+      ${can?`<button type="button" class="pill grey" style="border:0;cursor:pointer" id="sd_x_${s.id}" onclick="sammelEntfernen(${s.id})">✕</button>`:''}</div></li>`;}).join('');
+  showSheet(`${kopf}${felder}
+    <div class="sec-title" style="margin-top:14px">${items.length} Spieler · Summe ${eur(sum)}</div>
+    <div class="card"><ul class="list">${liste}</ul></div>
+    ${can?`<button class="btn" style="margin-top:12px" onclick="openSammelAdd()">＋ Spieler ergänzen</button>`:''}
+    <button class="btn ${can?'sec':''}" style="margin-top:8px" onclick="sammelPdf(sammelBatch(sammelOffen))">📄 Als PDF-Liste exportieren</button>
+    ${can?`<button class="btn" id="sd_del" style="margin-top:8px;background:var(--rot)" onclick="sammelLoeschen()">Ganze Sammelstrafe löschen</button>`:''}
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Schließen</button>`);
+}
+async function saveSammelDetail(){
+  const b=sammelBatch(sammelOffen); if(!b) return;
+  const grund=(val('sd_g')||'').trim(), betrag=+String(val('sd_b')||'').replace(',','.'), datum=val('sd_d');
+  if(!grund) return toast('Bitte einen Grund eingeben.',true);
+  if(!(betrag>0)) return toast('Bitte einen Betrag größer 0 eingeben.',true);
+  if(!datum) return toast('Bitte ein Datum wählen.',true);
+  try{
+    for(const s of b.items){ await dbUpdate('strafen',s.id,{grund,betrag,datum}); s.grund=grund; s.betrag=betrag; s.datum=datum; }
+    toast('Sammelstrafe aktualisiert'); render(); openSammelDetail(sammelKey(b.items[0]));
+  }catch(e){ render(); openSammelDetail(sammelKey(b.items[0])); }
+}
+async function sammelEntfernen(id){
+  const btn=document.getElementById('sd_x_'+id);
+  if(sammelDelArm!==id){ sammelDelArm=id; if(btn){ btn.textContent='entfernen?'; btn.style.background='var(--rot)'; btn.style.color='#fff'; } return; }
+  const key=sammelOffen;
+  try{ await dbDelete('strafen',id); state.strafen=state.strafen.filter(s=>s.id!==id); toast('Spieler entfernt'); }catch(e){}
+  render(); openSammelDetail(key);
+}
+async function sammelLoeschen(){
+  const btn=document.getElementById('sd_del');
+  if(sammelDelArm!=='alle'){ sammelDelArm='alle'; if(btn) btn.textContent='Wirklich alle Einträge löschen? Nochmal tippen'; return; }
+  const b=sammelBatch(sammelOffen); if(!b) return;
+  try{ for(const s of b.items){ await dbDelete('strafen',s.id); state.strafen=state.strafen.filter(x=>x.id!==s.id); }
+    toast('Sammelstrafe gelöscht'); closeSheet(); render(); }catch(e){ render(); openSammelDetail(b.key); }
+}
+/* Spieler nachträglich ergänzen */
+let sammelAddSel=new Set();
+function openSammelAdd(){
+  const b=sammelBatch(sammelOffen); if(!b) return;
+  sammelAddSel=new Set();
+  const drin=new Set(b.items.map(s=>String(s.playerId)));
+  const liste=SAMMEL_GRUPPEN.map(([st,label])=>{
+    const ps=state.players.filter(p=>sammelGruppe(p)===st&&!drin.has(String(p.id))).sort(byName);
+    if(!ps.length) return '';
+    return `<div class="sa-head"><span>${label} (${ps.length})</span></div><ul class="list">${ps.map(p=>`
+      <li class="row tap" data-pid="${p.id}" onclick="sammelAddToggle(this.dataset.pid)"><div class="ava">${initials(p.name)}</div>
+      <div class="r-main"><div class="r-title">${escH(p.name)}</div><div class="r-sub">${statusLabel(p.status)}</div></div>
+      <div class="r-right"><span class="pill grey" data-achip="${p.id}">+ wählen</span></div></li>`).join('')}</ul>`;}).join('');
+  showSheet(`<h3>Spieler ergänzen</h3>
+    <p class="note" style="margin:0 0 12px">${escH(b.grund)} · ${fullDate(b.datum)}</p>
+    <div class="card">${liste||'<div class="empty">Alle Spieler sind schon dabei.</div>'}</div>
+    <div class="field" style="margin-top:12px"><label>Betrag € je neuem Spieler</label><input id="sad_b" type="number" inputmode="decimal" value="${b.items[0].betrag}" oninput="sammelAddBtn()"></div>
+    <div class="sa-err" id="sad_err"></div>
+    <button class="btn" id="sad_save" onclick="saveSammelAdd()">Hinzufügen</button>
+    <button class="btn sec" data-k="${encodeURIComponent(b.key)}" onclick="openSammelDetail(decodeURIComponent(this.dataset.k))">Zurück</button>`);
+  sammelAddBtn();
+}
+function sammelAddToggle(id){ id=String(id); if(sammelAddSel.has(id)) sammelAddSel.delete(id); else sammelAddSel.add(id);
+  const c=document.querySelector(`[data-achip="${id}"]`), on=sammelAddSel.has(id);
+  if(c){ c.className='pill '+(on?'paid':'grey'); c.textContent=on?'✓ ausgewählt':'+ wählen'; } sammelAddBtn(); }
+function sammelAddBtn(){ const b=document.getElementById('sad_save'); if(!b) return; const n=sammelAddSel.size, betrag=+(val('sad_b')||0);
+  b.textContent = n ? `${n} Spieler hinzufügen (${eur(n*betrag)})` : 'Hinzufügen – noch keine Spieler gewählt';
+  const e=document.getElementById('sad_err'); if(e) e.textContent=''; }
+async function saveSammelAdd(){
+  const b=sammelBatch(sammelOffen); if(!b) return;
+  const err=m=>{const e=document.getElementById('sad_err'); if(e) e.textContent=m;};
+  const betrag=+String(val('sad_b')||'').replace(',','.');
+  const ps=state.players.filter(p=>sammelAddSel.has(String(p.id)));
+  if(!ps.length) return err('Keine Spieler ausgewählt.');
+  if(!(betrag>0)) return err('Bitte einen Betrag größer 0 eingeben.');
+  const btn=document.getElementById('sad_save'); btn.disabled=true; btn.textContent='Speichere …';
+  try{
+    const ev=(currentUser&&currentUser.name)||null;
+    const rows=await dbInsertMany('strafen', ps.map(p=>({player_id:p.id,typ:'strafe',grund:b.grund,betrag,datum:b.datum,erfasst_von:ev,created_at:b.createdAt})));
+    (rows||[]).forEach(r=>state.strafen.push({id:r.id,playerId:r.player_id,typ:'strafe',grund:r.grund,betrag:Number(r.betrag),datum:r.datum,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
+    const ok=(rows||[]).every(r=>sammelKey({grund:r.grund,datum:r.datum,createdAt:r.created_at})===b.key);
+    toast(ok?`${ps.length} Spieler ergänzt`:'Gespeichert – aber nicht der Sammelstrafe zugeordnet', !ok);
+    render(); openSammelDetail(b.key);
+  }catch(e){ btn.disabled=false; sammelAddBtn(); err('Speichern fehlgeschlagen: '+((e&&e.message)||e)); }
 }
 function sammelPdf(b){
   if(!b) return;
