@@ -293,7 +293,7 @@ async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq(
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.7';    // App-Version
+const VERSION = '2.8';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
 function heuteDatum(){return new Date().toISOString().slice(0,10);}
@@ -939,7 +939,7 @@ function openThekeAusgleich(){
     <div class="field"><label>Betrag €</label><input id="ta_b" type="number" value="${saldo>0?saldo:0}"></div>
     <div class="field"><label>Bezahlt aus</label><select id="ta_q">
       <option value="bank">Bank / Überweisung</option><option value="bar">Bargeldkasse</option></select></div>
-    <div class="field"><label>Datum</label><input id="ta_d" type="date" value="2026-08-21"></div>
+    <div class="field"><label>Datum</label><input id="ta_d" type="date" value="${heuteDatum()}"></div>
     <p class="note">Bucht eine Ausgabe (Geld an die Theke) und gleichzeitig einen Ausgleich im Theke-Kassenbuch.</p>
     <button class="btn" onclick="saveThekeAusgleich()">Ausgleichen</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
@@ -1399,7 +1399,7 @@ function addBar(){
     <div class="field" id="bar_pl"><label>Spieler (optional – z.B. Beitrag bar)</label><select id="f_p">${opts}</select></div>
     <div class="field"><label>Text / Zweck</label><input id="f_t" placeholder="z.B. Monatsbeitrag bar"></div>
     <div class="field"><label>Betrag €</label><input id="f_b" type="number" value="10"></div>
-    <div class="field"><label>Datum</label><input id="f_d" type="date" value="2026-06-21"></div>
+    <div class="field"><label>Datum</label><input id="f_d" type="date" value="${heuteDatum()}"></div>
     <button class="btn" onclick="saveBar()">Speichern</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
 }
@@ -1437,7 +1437,7 @@ function addAusgabe(){
     <div class="field" id="ka_quelle"><label>Bezahlt aus</label><select id="f_q"><option value="bar">Bargeldkasse</option><option value="bank">Bank / Überweisung</option></select></div>
     <div class="field" id="ka_schiri" style="display:none"><label>Bezahlt von</label><select id="f_sq">
       <option value="bar">Barkasse</option>${opts}</select></div>
-    <div class="field"><label>Datum</label><input id="f_d" type="date" value="2026-06-21"></div>
+    <div class="field"><label>Datum</label><input id="f_d" type="date" value="${heuteDatum()}"></div>
     <p class="note" id="schiri_note" style="display:none">Zahlt ein Spieler den Schiri, bekommt er automatisch eine Gutschrift auf seinen Saldo.</p>
     <button class="btn" onclick="saveAusgabe()">Speichern</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
@@ -1738,15 +1738,21 @@ function doExport(){
     const m2=n=>n.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
     // "Nur dieser Monat": alle Spalten beziehen sich ausschließlich auf den gewählten Monat
     const beitragMonat=p=>(p.status==='aktiv'&&p.months[M])?monatlich(p):0;
-    const offenMonat=p=>einzahlungMonat(p.id,M)-(beitragMonat(p)+strafenNetMonat(p.id,M));
+    // Übertrag = Saldo aller Vormonate (Einzahlungen − Beiträge − Strafen/Gutschriften bis Ende Vormonat)
+    const [VJ,VMo]=M.split('-').map(Number); const VM=VMo===1?`${VJ-1}-12`:`${VJ}-${String(VMo-1).padStart(2,'0')}`;
+    const uebertrag=p=>einzahlungBis(p.id,VM)-(beitragBis(p,VM)+strafenNetBis(p.id,VM));
+    const offenMonat=p=>uebertrag(p)+einzahlungMonat(p.id,M)-(beitragMonat(p)+strafenNetMonat(p.id,M));
     const rowFn=(p,i)=>{
+      const vor=uebertrag(p);                      // <0 = Rückstand aus Vormonaten, >0 = Guthaben
       const beit=beitragMonat(p);
       const stMon=strafenNetMonat(p.id,M);         // Strafen (+) − Gutschriften (−) im Monat
       const einMon=einzahlungMonat(p.id,M);        // Einzahlungen im Monat
-      const offen=einMon-(beit+stMon);             // <0 = schuldet (rot, mit Minus), >0 = Guthaben (grün), 0 = schwarz
+      const offen=vor+einMon-(beit+stMon);         // gesamt offen: <0 = schuldet (rot), >0 = Guthaben (grün)
+      const vorCls=vor<0?'owe':vor>0?'cred':'';
       const offCls=offen<0?'off owe':offen>0?'off cred':'off';
       return `<tr class="${i%2?'g':'b'}">
         <td class="name">${p.name}${p.status==='coach'?' (Coach)':''}</td>
+        <td class="vor ${vorCls}">${Math.round(vor*100)?m2(vor):'– €'}</td>
         <td>${beit?m2(beit):'– €'}</td>
         <td>${m2(stMon)}</td>
         <td>${einMon?m2(einMon):'– €'}</td>
@@ -1758,7 +1764,7 @@ function doExport(){
       .sort((a,b)=>a.name.localeCompare(b.name,'de'));
     let body=haupt.map((p,i)=>rowFn(p,i)).join('');
     if(unten.length){
-      body+=`<tr><td colspan="5" class="subhead">A-Jugend, Inaktive Spieler &amp; Gäste</td></tr>`;
+      body+=`<tr><td colspan="6" class="subhead">A-Jugend, Inaktive Spieler &amp; Gäste</td></tr>`;
       body+=unten.map((p,i)=>rowFn(p,i)).join('');
     }
     const zeilen=haupt.length+unten.length+(unten.length?1:0);
@@ -1770,9 +1776,10 @@ function doExport(){
       </div>
       <div class="ma-rule"></div>
       <table class="ma"><thead><tr>
-        <th class="name">Name</th><th>Beiträge</th><th>GU &amp; Strafen</th>
-        <th>Einzahlungen</th><th>Offen</th></tr></thead>
+        <th class="name">Name</th><th>Übertrag</th><th>Beiträge</th><th>GU &amp; Strafen</th>
+        <th>Einzahlungen</th><th>Offen gesamt</th></tr></thead>
       <tbody>${body}</tbody></table>
+      <p class="ma-hint">Übertrag = offener Betrag bzw. Guthaben aus den Vormonaten · Offen gesamt = Übertrag + Einzahlungen − Beiträge − GU &amp; Strafen</p>
       <div class="paybox"><b>Überweisung an den Kassenwart</b>
         <table class="pb"><tr><td>Name:</td><td>${konto.inhaber}</td><td>PayPal:</td><td><u>${konto.paypal}</u></td></tr>
         <tr><td>IBAN:</td><td>${konto.iban}</td><td colspan="2"><span style="color:#c0392b"><u>Achtung:</u> Immer an „Freunde und Familie"</span></td></tr></table>
@@ -1872,7 +1879,9 @@ const EXPORT_CSS = `
   #exDoc table.ma td.off{font-weight:700;}
   #exDoc table.ma td.off.owe{color:#c0392b;} #exDoc table.ma td.off.cred{color:#1e8e4e;}
   #exDoc table.ma{table-layout:fixed;}
-  #exDoc table.ma th.name,#exDoc table.ma td.name{width:32%;white-space:normal;word-break:break-word;}
+  #exDoc table.ma th.name,#exDoc table.ma td.name{width:26%;white-space:normal;word-break:break-word;}
+  #exDoc table.ma td.vor.owe{color:#c0392b;} #exDoc table.ma td.vor.cred{color:#1e8e4e;}
+  #exDoc .ma-hint{font-size:10px;color:#888;margin:6px 2px 0;}
   #exDoc .ma-compact table.ma th{font-size:10.5px;padding:7px 7px;}
   #exDoc .ma-compact table.ma td{font-size:11.5px;padding:5px 7px;}
   #exDoc .ma-compact .ma-head{padding:10px 14px;}
