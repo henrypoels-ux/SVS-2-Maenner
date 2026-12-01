@@ -1,0 +1,39 @@
+# Hält das Supabase-Projekt (kostenloser Tarif) aktiv.
+# Supabase pausiert Projekte nach ~7 Tagen ohne Nutzung – dann klappt die Anmeldung nicht mehr.
+# Dieser Workflow fragt alle 3 Tage kurz die Datenbank ab.
+name: Supabase Keepalive
+
+on:
+  schedule:
+    - cron: '17 6 */3 * *'   # alle 3 Tage, 06:17 UTC
+  workflow_dispatch:          # manuell startbar unter "Actions"
+
+permissions:
+  actions: write              # zum Reaktivieren des Zeitplans (s. u.)
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Datenbank anpingen
+        env:
+          # Öffentlicher anon-Schlüssel, steht ohnehin in index.html
+          SUPABASE_URL: https://tihbucyrlmjvsqsognid.supabase.co
+          SUPABASE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRpaGJ1Y3lybG1qdnNxc29nbmlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIwNTE4MDcsImV4cCI6MjA5NzYyNzgwN30.JooWe5ZDSFVsDMk5918_TyvUhBvQlrm2ocfd4AafJFw
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 --retry-delay 20 \
+            "$SUPABASE_URL/rest/v1/katalog?select=id&limit=1" \
+            -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY")
+          echo "HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::Supabase antwortet nicht (HTTP $code) – Projekt evtl. pausiert."
+            exit 1
+          fi
+
+      # GitHub schaltet Zeitpläne nach 60 Tagen ohne Commit ab.
+      # Das erneute Aktivieren setzt diese Frist zurück.
+      - name: Zeitplan aktiv halten
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
