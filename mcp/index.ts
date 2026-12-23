@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Mannschaftskasse 2. Herren – MCP-Server (Streamable HTTP, JSON-RPC 2.0), Supabase Edge Function "kasse-mcp".
-// Zugriff nur mit ?key=<Schlüssel> (siehe supabase/02_mcp.sql). "Verify JWT" muss aus sein.
+// Zugriff nur mit ?key=<Schlüssel> (siehe supabase/02_mcp.sql und 03_uebertraege.sql). "Verify JWT" muss aus sein.
 const RPC = 'https://tihbucyrlmjvsqsognid.supabase.co/rest/v1/rpc/';
 const APIKEY = 'sb_publishable_VjS9AAzqtdrLYzJRP1GoTQ_Gm4n6La3';
 const SAISON = ['2026-07','2026-08','2026-09','2026-10','2026-11','2026-12','2027-01','2027-02','2027-03','2027-04','2027-05'];
@@ -44,6 +44,7 @@ async function callTool(name, a, key) {
     heute: heute(),
     spieler: d.players.map(p => ({ name: p.name, status: p.status, offen: saldo(d, p) })).sort((x, y) => x.name.localeCompare(y.name, 'de')),
     hinweis: 'offen > 0 = schuldet, < 0 = Guthaben',
+    paypal_saldo: r2(d.einnahmen.reduce((s, e) => s + Number(e.paypal || 0), 0) + d.sonstige.filter(x => x.quelle === 'paypal').reduce((s, x) => s + Number(x.betrag), 0) - d.transfers.reduce((s, t) => s + Number(t.betrag), 0)),
     katalog: d.katalog.map(k => ({ name: k.name, betrag: Number(k.betrag) })),
   };
 
@@ -55,6 +56,7 @@ async function callTool(name, a, key) {
       strafen_und_gutschriften: neu(d.strafen.filter(f)).map(s => ({ id: s.id, spieler: nameVon(s.player_id), typ: s.typ, grund: s.grund, betrag: Number(s.betrag), datum: s.datum })),
       einzahlungen: neu(d.einnahmen.filter(e => f(e) && (Number(e.bank) || Number(e.paypal)))).map(e => ({ id: e.id, spieler: nameVon(e.player_id), monat: e.monat, datum: e.datum, bank: Number(e.bank), paypal: Number(e.paypal) })),
       sonstige: p ? [] : neu(d.sonstige.slice()),
+      uebertraege_paypal_bank: p ? [] : neu(d.transfers.slice()).map(t => ({ id: t.id, datum: t.datum, monat: t.monat, betrag: Number(t.betrag) })),
     };
   }
 
@@ -103,6 +105,16 @@ async function callTool(name, a, key) {
     return { eingetragen: row };
   }
 
+  if (name === 'uebertrag_eintragen') {
+    // eigener Grenzwert: Überträge sind Sammelbeträge
+    if (typeof a.betrag !== 'number' || !(a.betrag > 0) || a.betrag > 100000) throw new Error('Betrag ungültig: ' + a.betrag);
+    const betrag = r2(a.betrag), datum = datumOk(a.datum || heute()), monat = datum.slice(0, 7);
+    const da = d.transfers.some(t => Number(t.betrag) === betrag && (t.datum ? t.datum === datum : t.monat === monat));
+    if (da && !a.trotz_dublette) return { nichts_gebucht: true, schon_vorhanden: { betrag, datum } };
+    await rpc('kasse_mcp_buchen', { p_token: key, p_uebertraege: [{ betrag, datum, monat }] });
+    return { eingetragen: { uebertrag_paypal_an_bank: betrag, datum } };
+  }
+
   if (name === 'eintrag_loeschen') {
     const n = await rpc('kasse_mcp_loeschen', { p_token: key, p_art: a.art, p_ids: (a.ids || []).map(String) });
     return { geloescht: n };
@@ -121,7 +133,8 @@ const TOOLS = [
   tool('strafen_eintragen', 'Strafe oder Gutschrift für einzelne Spieler oder eine Gruppe (Sammelstrafe). Ohne betrag gilt der Katalogbetrag.',
     { grund: S, betrag: Z, typ: { type: 'string', enum: ['strafe','gutschrift'] }, gruppe: { type: 'string', enum: ['aktive','aktive_und_ajugend','ajugend','coaches'] }, spieler: L, ohne: L, datum: S, anmerkung: S, trotz_dublette: B }, ['grund']),
   tool('sonstige_einnahme_eintragen', 'Einnahme ohne Spielerbezug.', { text: S, betrag: Z, konto: KONTO, datum: S }, ['text','betrag','konto']),
-  tool('eintrag_loeschen', 'Falsche Buchungen löschen (ids aus buchungen_liste).', { art: { type: 'string', enum: ['strafe','einzahlung','sonstige'] }, ids: L }, ['art','ids']),
+  tool('uebertrag_eintragen', 'Übertrag von PayPal auf das Bankkonto buchen (keine Einnahme eines Spielers, z. B. "Instant Transfer" von PayPal im Kontoauszug). Jeder Übertrag einzeln mit Datum.', { betrag: Z, datum: S, trotz_dublette: B }, ['betrag']),
+  tool('eintrag_loeschen', 'Falsche Buchungen löschen (ids aus buchungen_liste).', { art: { type: 'string', enum: ['strafe','einzahlung','sonstige','uebertrag'] }, ids: L }, ['art','ids']),
 ];
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS, DELETE' };

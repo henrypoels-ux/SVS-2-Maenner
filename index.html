@@ -293,7 +293,7 @@ async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq(
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.9';    // App-Version
+const VERSION = '3.0';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
 function heuteDatum(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}  // lokales Datum
@@ -790,10 +790,10 @@ function listEinnahmen(){
       <div class="r-right"><div class="amount pos">+${eur(x.betrag).replace('-','')}</div></div></div>`,
     `deleteSonstige(${x.id})`)).join('');
   const ppExtra = feld==='paypal' ? `
-    ${transferBookings()}
-    <div class="kpi" style="margin-top:16px;background:linear-gradient(135deg,var(--gruen-hell),var(--gruen))">
+    <div class="kpi" style="margin-bottom:12px;background:linear-gradient(135deg,var(--gruen-hell),var(--gruen))">
       <div class="lbl">PayPal-Saldo (alle Monate)</div><div class="val">${eur(paypalSaldo())}</div></div>
-    <button class="btn" style="margin-top:12px" onclick="uebertragPaypal()">PayPal-Saldo an Bank übertragen</button>` : '';
+    <button class="btn" style="margin-bottom:14px" onclick="uebertragPaypal()">PayPal-Saldo an Bank übertragen</button>
+    ${transferBookings()}` : '';
   return `
   <div class="seg">
     <button class="${feld==='bank'?'active':''}" onclick="setEinKonto('bank')">🏦 Bank</button>
@@ -804,11 +804,11 @@ function listEinnahmen(){
     <div class="mnav-lbl">${monthLabel(m)}</div>
     <button onclick="shiftMonat(1)">›</button>
   </div>
+  ${ppExtra}
   <button class="btn sec" style="margin-bottom:14px" onclick="addSonstige()">+ Sonstige Einnahme</button>
   <div class="sec-title" style="display:flex;justify-content:space-between"><span>${feld==='bank'?'🏦 Bank – je Spieler':'📱 PayPal – je Spieler'}</span><span style="text-transform:none;color:var(--text);font-weight:700">${eur(sum)}</span></div>
   <div class="card"><ul class="list">${tableRows}</ul></div>
   ${sonst.length?`<div class="sec-title" style="display:flex;justify-content:space-between"><span>Sonstige Einnahmen (${feld==='bank'?'Bank':'PayPal'})</span><span style="text-transform:none;color:var(--text);font-weight:700">+${eur(sonstSum).replace('-','')}</span></div><div class="card">${sonstRows}</div>`:''}
-  ${ppExtra}
   ${inaktBlock}
   <p class="note">Spieler antippen, um eine Einzahlung einzutragen – auch mehrere je Monat. Oben Bank/PayPal umschalten, mit ‹ › den Monat wechseln. „Sonstige Einnahme" für Beträge ohne Spielerbezug (z. B. Übertrag Vorsaison, Erstattungen). Coaches stehen bei den aktiven Spielern; Inaktive &amp; Gäste sind unten eingeklappt.</p>`;
 }
@@ -816,12 +816,13 @@ function toggleInaktivEin(){ einZeigeInaktiv=!einZeigeInaktiv; render(); }
 
 function transferBookings(){
   if(!state.transfers.length) return '';
-  const rows=[...state.transfers].sort((a,b)=>b.id-a.id).map(t=>swipeRow(
-    `<div class="row"><div class="ava" style="background:var(--gruen-hell)">↦</div>
-      <div class="r-main"><div class="r-title">Übertrag an Bank</div><div class="r-sub">${monthLabel(t.monat)}</div></div>
+  const key=t=>t.datum||t.monat+'-00';
+  const rows=[...state.transfers].sort((a,b)=>key(b).localeCompare(key(a))||b.id-a.id).map(t=>swipeRow(
+    `<div class="row tap" onclick="openTransfer(${t.id})"><div class="ava" style="background:var(--gruen-hell)">↦</div>
+      <div class="r-main"><div class="r-title">Übertrag an Bank</div><div class="r-sub">${t.datum?dt(t.datum):monthLabel(t.monat)+' · ohne Datum'}</div></div>
       <div class="r-right"><div class="amount neg">−${eur(t.betrag).replace('-','')}</div></div></div>`,
     `deleteTransfer(${t.id})`)).join('');
-  return `<div class="sec-title">Überträge PayPal → Bank</div><div class="card">${rows}</div>`;
+  return `<div class="sec-title">Überträge PayPal → Bank</div><div class="card" style="margin-bottom:14px">${rows}</div>`;
 }
 function swipeRow(inner, delCall){
   return `<div class="swipe-wrap"><button class="swipe-del" onclick="${delCall}">🗑️</button>
@@ -1048,15 +1049,28 @@ function uebertragPaypal(){
   const s=paypalSaldo();
   if(s<=0){alert('PayPal-Saldo ist 0 € – kein Übertrag nötig.');return;}
   showSheet(`<h3>PayPal → Bank übertragen</h3>
-    <div class="field"><label>Betrag €</label><input id="f_t" type="number" value="${s}"></div>
+    <div class="field"><label>Betrag €</label><input id="f_t" type="number" inputmode="decimal" value="${Math.round(s*100)/100}"></div>
+    <div class="field"><label>Überwiesen am</label><input id="f_td" type="date" value="${heuteDatum()}"></div>
     <p class="note">Aktueller PayPal-Saldo: ${eur(s)}. Der Betrag wird von PayPal abgebucht und der Bank gutgeschrieben.</p>
     <button class="btn" onclick="confirmTransfer()">Übertrag bestätigen</button>
     <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
 }
 async function confirmTransfer(){
   const b=+document.getElementById('f_t').value;
-  if(b>0){ try{ const r=await dbInsert('transfers',{monat:einnahmeMonat,betrag:b}); state.transfers.push({id:r.id,monat:r.monat,betrag:Number(r.betrag)});}catch(e){return;} }
+  const datum=document.getElementById('f_td').value||heuteDatum();
+  if(b>0){ try{ const r=await dbInsert('transfers',{monat:datum.slice(0,7),datum,betrag:b}); state.transfers.push({id:r.id,monat:r.monat,datum:r.datum,betrag:Number(r.betrag)});}catch(e){return;} }
   closeSheet();render();
+}
+function openTransfer(id){
+  const t=state.transfers.find(x=>x.id===id); if(!t||!canEdit('kasse')) return;
+  showSheet(`<h3>Übertrag ${eur(t.betrag)}</h3>
+    <div class="field"><label>Überwiesen am</label><input id="tr_d" type="date" value="${t.datum||''}"></div>
+    <button class="btn" onclick="saveTransferDatum(${id})">Speichern</button>
+    <button class="btn sec" onclick="closeSheet()">Abbrechen</button>`);
+}
+async function saveTransferDatum(id){
+  const t=state.transfers.find(x=>x.id===id), datum=document.getElementById('tr_d').value; if(!t||!datum) return;
+  try{ await dbUpdate('transfers',id,{datum,monat:datum.slice(0,7)}); t.datum=datum; t.monat=datum.slice(0,7); closeSheet(); render(); }catch(e){}
 }
 async function deleteTransfer(id){ try{await dbDelete('transfers',id);state.transfers=state.transfers.filter(t=>t.id!==id);render();}catch(e){} }
 function setEinKonto(k){ einnahmeKonto=k; render(); }
@@ -2019,7 +2033,7 @@ async function loadAll(){
   state.katalog = (ka.data||[]).map(r=>({id:r.id,name:r.name,betrag:Number(r.betrag),hinweis:r.hinweis}));
   state.strafen = (st.data||[]).map(r=>({id:r.id,playerId:r.player_id,typ:r.typ,grund:r.grund,betrag:Number(r.betrag),datum:r.datum,anmerkung:r.anmerkung||undefined,refAusgabe:r.ref_ausgabe||undefined,refTheke:r.ref_theke||undefined,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
   state.einnahmen = (ei.data||[]).map(r=>({id:r.id,playerId:r.player_id,monat:r.monat,datum:r.datum||null,bank:Number(r.bank),paypal:Number(r.paypal)}));
-  state.transfers = (tr.data||[]).map(r=>({id:r.id,monat:r.monat,betrag:Number(r.betrag)}));
+  state.transfers = (tr.data||[]).map(r=>({id:r.id,monat:r.monat,datum:r.datum||null,betrag:Number(r.betrag)}));
   state.bareinnahmen = (ba.data||[]).map(r=>({id:r.id,playerId:r.player_id||null,datum:r.datum,text:r.text,betrag:Number(r.betrag)}));
   state.ausgaben = (au.data||[]).map(r=>({id:r.id,kategorie:r.kategorie,betrag:Number(r.betrag),datum:r.datum,quelle:r.quelle,art:r.art||undefined,bezahltVon:r.bezahlt_von||undefined,playerId:r.player_id||undefined}));
   state.theke = (th.data||[]).map(r=>({id:r.id,datum:r.datum,typ:r.typ,artikel:r.artikel,wer:r.wer,betrag:Number(r.betrag)}));
