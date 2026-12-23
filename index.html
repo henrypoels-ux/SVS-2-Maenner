@@ -293,10 +293,10 @@ async function dbDelete(table,id){const{error}=await sb.from(table).delete().eq(
 function translit(s){return (s||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss').replace(/[^a-z0-9.]+/g,'.').replace(/\.+/g,'.').replace(/^\.|\.$/g,'');}
 
 /* =================== Beispieldaten =================== */
-const VERSION = '2.8';    // App-Version
+const VERSION = '2.9';    // App-Version
 let MB = 15, MMB = 10;    // Monatsbeitrag € und MF-/Mannschaftsbeitrag € – beide MONATLICH (in Einstellungen änderbar)
 function nowMonth(){return new Date().toISOString().slice(0,7);}
-function heuteDatum(){return new Date().toISOString().slice(0,10);}
+function heuteDatum(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}  // lokales Datum
 function clampSaison(m){const k=SAISON.map(x=>x[0]);return m<k[0]?k[0]:m>k[k.length-1]?k[k.length-1]:m;}
 let HEUTE = nowMonth();   // aktueller Monat – stellt sich automatisch um
 let konto = { inhaber:'Henry Poels', iban:'DE 33 1203 0000 1202 2869 91', bank:'', paypal:'henry.poels@yahoo.com' };
@@ -667,8 +667,8 @@ function openHistorie(pid){
   if(p.status==='aktiv') SAISON.forEach(([k])=>{ if(p.months[k]&&k<=HEUTE) mv.push({d:k+'-01',t:'Beitrag '+monthLabel(k),b:monatlich(p)}); });
   state.strafen.filter(s=>s.playerId===pid).forEach(s=>mv.push({d:s.datum,t:(s.typ==='gutschrift'?'Gutschrift: ':'Strafe: ')+s.grund,b:s.typ==='gutschrift'?-s.betrag:s.betrag}));
   state.einnahmen.filter(e=>e.playerId===pid).forEach(e=>{
-    if(e.bank)   mv.push({d:e.monat+'-01',t:'Einzahlung Bank ('+monthLabel(e.monat)+')',b:-e.bank});
-    if(e.paypal) mv.push({d:e.monat+'-01',t:'Einzahlung PayPal ('+monthLabel(e.monat)+')',b:-e.paypal});
+    if(e.bank)   mv.push({d:e.datum||e.monat+'-01',t:'Einzahlung Bank ('+monthLabel(e.monat)+')',b:-e.bank});
+    if(e.paypal) mv.push({d:e.datum||e.monat+'-01',t:'Einzahlung PayPal ('+monthLabel(e.monat)+')',b:-e.paypal});
   });
   state.bareinnahmen.filter(e=>e.playerId===pid).forEach(e=>mv.push({d:e.datum,t:'Bar: '+(e.text||'Einzahlung'),b:-e.betrag}));
   mv.sort((a,b)=>b.d.localeCompare(a.d));
@@ -766,22 +766,21 @@ function listEinnahmen(){
   const m = einnahmeMonat, feld = einnahmeKonto;
   const aktive = state.players.filter(p=>p.status==='aktiv'||p.status==='coach').sort(byName);
   const inakt  = state.players.filter(p=>p.status!=='aktiv'&&p.status!=='coach').sort(byName);
-  const getE = pid => state.einnahmen.find(e=>e.playerId===pid&&e.monat===m);
-  const cell = pid => {const e=getE(pid);const v=e&&e[feld]?e[feld]:'';
-    return `<input type="number" inputmode="decimal" class="ein-in" value="${v}" placeholder="0,00"
-      onchange="setEinnahme(${pid},'${feld}',this.value)">`;};
-  const sum = aktive.reduce((s,p)=>{const e=getE(p.id);return s+(e?e[feld]||0:0);},0);
-  const tableRows = aktive.map(p=>`<li class="row"><div class="ava">${initials(p.name)}</div>
-      <div class="r-main"><div class="r-title">${p.name}</div>${p.status==='coach'?'<div class="r-sub">Coach</div>':''}</div>
-      <div class="r-right" style="flex-direction:row;align-items:center;gap:6px">€&nbsp;${cell(p.id)}</div></li>`).join('');
-  const inaktSum = inakt.reduce((s,p)=>{const e=getE(p.id);return s+(e?e[feld]||0:0);},0);
+  const liste = pid => einzahlungenVon(pid,m,feld);
+  const summe = pid => liste(pid).reduce((a,e)=>a+e[feld],0);
+  const zeile = (p,sub,avaStyle='') => { const l=liste(p.id);
+    const info = l.map(e=>`${e.datum?datumKurz(e.datum)+' · ':''}${eur(e[feld])}`).join('&ensp;|&ensp;');
+    return `<li class="row tap" onclick="openEinzahlung(${p.id})"><div class="ava"${avaStyle}>${initials(p.name)}</div>
+      <div class="r-main"><div class="r-title">${p.name}</div>${sub||info?`<div class="r-sub">${[sub,info].filter(Boolean).join(' · ')}</div>`:''}</div>
+      <div class="r-right" style="flex-direction:row;align-items:center;gap:10px">${l.length?`<div class="amount pos">${eur(summe(p.id))}</div>`:''}<span class="pill grey" style="font-size:16px;padding:4px 11px">+</span></div></li>`; };
+  const sum = aktive.reduce((s,p)=>s+summe(p.id),0);
+  const tableRows = aktive.map(p=>zeile(p,p.status==='coach'?'Coach':'')).join('');
+  const inaktSum = inakt.reduce((s,p)=>s+summe(p.id),0);
   const inaktBlock = inakt.length ? `
     <div class="sec-title" onclick="toggleInaktivEin()" style="display:flex;justify-content:space-between;cursor:pointer">
       <span>${einZeigeInaktiv?'▾':'▸'} A-Jugend, Inaktive &amp; Gäste (${inakt.length})</span>
       <span style="text-transform:none;color:var(--text);font-weight:700">${eur(inaktSum)}</span></div>
-    ${einZeigeInaktiv?`<div class="card"><ul class="list">${inakt.map(p=>`<li class="row"><div class="ava" style="background:var(--grau)">${initials(p.name)}</div>
-      <div class="r-main"><div class="r-title">${p.name}</div><div class="r-sub">${statusLabel(p.status)}</div></div>
-      <div class="r-right" style="flex-direction:row;align-items:center;gap:6px">€&nbsp;${cell(p.id)}</div></li>`).join('')}</ul></div>`:''}` : '';
+    ${einZeigeInaktiv?`<div class="card"><ul class="list">${inakt.map(p=>zeile(p,statusLabel(p.status),' style="background:var(--grau)"')).join('')}</ul></div>`:''}` : '';
   // Sonstige Einnahmen des gewählten Kontos (alle Monate)
   const sonst = state.sonstige.filter(x=>x.quelle===feld).sort((a,b)=>b.datum.localeCompare(a.datum));
   const sonstSum = sonst.reduce((a,x)=>a+x.betrag,0);
@@ -811,7 +810,7 @@ function listEinnahmen(){
   ${sonst.length?`<div class="sec-title" style="display:flex;justify-content:space-between"><span>Sonstige Einnahmen (${feld==='bank'?'Bank':'PayPal'})</span><span style="text-transform:none;color:var(--text);font-weight:700">+${eur(sonstSum).replace('-','')}</span></div><div class="card">${sonstRows}</div>`:''}
   ${ppExtra}
   ${inaktBlock}
-  <p class="note">Oben Bank/PayPal umschalten, mit ‹ › den Monat wechseln. „Sonstige Einnahme" für Beträge ohne Spielerbezug (z. B. Übertrag Vorsaison, Erstattungen). Coaches stehen bei den aktiven Spielern; Inaktive &amp; Gäste sind unten eingeklappt.</p>`;
+  <p class="note">Spieler antippen, um eine Einzahlung einzutragen – auch mehrere je Monat. Oben Bank/PayPal umschalten, mit ‹ › den Monat wechseln. „Sonstige Einnahme" für Beträge ohne Spielerbezug (z. B. Übertrag Vorsaison, Erstattungen). Coaches stehen bei den aktiven Spielern; Inaktive &amp; Gäste sind unten eingeklappt.</p>`;
 }
 function toggleInaktivEin(){ einZeigeInaktiv=!einZeigeInaktiv; render(); }
 
@@ -990,17 +989,60 @@ function shiftMonat(d){
   if(mo<1){mo=12;y--;} if(mo>12){mo=1;y++;}
   einnahmeMonat=`${y}-${String(mo).padStart(2,'0')}`; render();
 }
-async function setEinnahme(pid,feld,v){
-  let e=state.einnahmen.find(x=>x.playerId===pid&&x.monat===einnahmeMonat);
-  if(!e){e={id:null,playerId:pid,monat:einnahmeMonat,bank:0,paypal:0};state.einnahmen.push(e);}
-  e[feld]=+v||0;
+function einzahlungenVon(pid,m,feld){
+  return state.einnahmen.filter(e=>e.playerId===pid&&e.monat===m&&e[feld])
+    .sort((a,b)=>(a.datum||'').localeCompare(b.datum||'')||a.id-b.id);
+}
+function datumKurz(d){return d.slice(8,10)+'.'+d.slice(5,7)+'.';}
+let ezKonto='bank';
+function openEinzahlung(pid,konto){
+  if(!canEdit('kasse')) return;
+  const p=player(pid); ezKonto=konto||einnahmeKonto;
+  const vorschlag=monatlich(p);
+  const alle=['bank','paypal'].flatMap(k=>einzahlungenVon(pid,einnahmeMonat,k).map(e=>({e,k})));
+  const rows=alle.map(({e,k})=>`<li class="row"><div class="r-main"><div class="r-title">${eur(e[k])} · ${k==='bank'?'Bank':'PayPal'}</div>
+      <input type="date" value="${e.datum||''}" onchange="setEinzahlungDatum(${e.id},this.value)" style="margin-top:4px;width:auto"></div>
+    <div class="r-right"><button class="btn sec" style="width:auto;margin:0;padding:8px 12px" onclick="loescheEinzahlung(${e.id},'${k}')" aria-label="Löschen">🗑️</button></div></li>`).join('');
+  showSheet(`<h3>${p.name}</h3>
+    <p class="note" style="margin:0 0 10px">Einzahlung für ${monthLabel(einnahmeMonat)}</p>
+    <div class="seg" style="margin-bottom:14px">
+      <button id="ez_bank" class="${ezKonto==='bank'?'active':''}" onclick="setEzKonto('bank')">🏦 Bank</button>
+      <button id="ez_paypal" class="${ezKonto==='paypal'?'active':''}" onclick="setEzKonto('paypal')">📱 PayPal</button></div>
+    <div class="field"><label>Betrag €</label><input id="ez_b" type="text" inputmode="decimal" placeholder="${vorschlag||'0,00'}"></div>
+    <div class="field"><label>Eingegangen am</label><input id="ez_d" type="date" value="${heuteDatum()}"></div>
+    <button class="btn" id="ez_save" onclick="saveEinzahlung(${pid})">Speichern</button>
+    ${rows?`<div class="sec-title">Schon eingetragen</div><div class="card"><ul class="list">${rows}</ul></div>`:''}
+    <button class="btn sec" onclick="closeSheet()">Schließen</button>`);
+}
+function setEzKonto(k){ ezKonto=k; ['bank','paypal'].forEach(x=>document.getElementById('ez_'+x).classList.toggle('active',x===k)); }
+async function saveEinzahlung(pid){
+  const betrag=Number(document.getElementById('ez_b').value.trim().replace(',','.'));
+  const datum=document.getElementById('ez_d').value||heuteDatum();
+  if(!betrag){ toast('Bitte einen Betrag eingeben.',true); return; }
+  const btn=document.getElementById('ez_save'); btn.disabled=true;
   try{
-    const {data,error}=await sb.from('einnahmen')
-      .upsert({player_id:pid,monat:einnahmeMonat,bank:e.bank,paypal:e.paypal},{onConflict:'player_id,monat'})
-      .select().single();
-    if(error)throw error;
-    e.id=data.id; render();
-  }catch(err){alert('Speichern fehlgeschlagen: '+err.message);}
+    const r=await dbInsert('einnahmen',{player_id:pid,monat:einnahmeMonat,datum,bank:ezKonto==='bank'?betrag:0,paypal:ezKonto==='paypal'?betrag:0});
+    state.einnahmen.push({id:r.id,playerId:pid,monat:r.monat,datum:r.datum,bank:Number(r.bank),paypal:Number(r.paypal)});
+    einnahmeKonto=ezKonto; closeSheet(); render(); toast('Eingetragen: '+eur(betrag));
+  }catch(e){ btn.disabled=false; }
+}
+async function setEinzahlungDatum(id,datum){
+  const e=state.einnahmen.find(x=>x.id===id); if(!e||!datum) return;
+  try{ await dbUpdate('einnahmen',id,{datum}); e.datum=datum; render(); toast('Datum geändert'); }catch(err){}
+}
+async function loescheEinzahlung(id,k){
+  const e=state.einnahmen.find(x=>x.id===id); if(!e||!confirm(eur(e[k])+' wirklich löschen?')) return;
+  const andere=k==='bank'?'paypal':'bank';
+  try{
+    if(e[andere]) await dbUpdate('einnahmen',id,{[k]:0});   // Alt-Zeile mit Bank + PayPal
+    else {
+      const {data,error}=await sb.from('einnahmen').delete().eq('id',id).select();
+      if(error){ dbFail('Löschen',error); return; }
+      if(!data||!data.length) await dbUpdate('einnahmen',id,{[k]:0});  // falls Löschrecht fehlt
+    }
+    e[k]=0; if(!e[andere]) state.einnahmen=state.einnahmen.filter(x=>x.id!==id);
+    render(); openEinzahlung(e.playerId,k);
+  }catch(err){}
 }
 function uebertragPaypal(){
   const s=paypalSaldo();
@@ -1976,7 +2018,7 @@ async function loadAll(){
   state.players = (pl.data||[]).map(mapPlayer);
   state.katalog = (ka.data||[]).map(r=>({id:r.id,name:r.name,betrag:Number(r.betrag),hinweis:r.hinweis}));
   state.strafen = (st.data||[]).map(r=>({id:r.id,playerId:r.player_id,typ:r.typ,grund:r.grund,betrag:Number(r.betrag),datum:r.datum,anmerkung:r.anmerkung||undefined,refAusgabe:r.ref_ausgabe||undefined,refTheke:r.ref_theke||undefined,createdAt:r.created_at,erfasstVon:r.erfasst_von}));
-  state.einnahmen = (ei.data||[]).map(r=>({id:r.id,playerId:r.player_id,monat:r.monat,bank:Number(r.bank),paypal:Number(r.paypal)}));
+  state.einnahmen = (ei.data||[]).map(r=>({id:r.id,playerId:r.player_id,monat:r.monat,datum:r.datum||null,bank:Number(r.bank),paypal:Number(r.paypal)}));
   state.transfers = (tr.data||[]).map(r=>({id:r.id,monat:r.monat,betrag:Number(r.betrag)}));
   state.bareinnahmen = (ba.data||[]).map(r=>({id:r.id,playerId:r.player_id||null,datum:r.datum,text:r.text,betrag:Number(r.betrag)}));
   state.ausgaben = (au.data||[]).map(r=>({id:r.id,kategorie:r.kategorie,betrag:Number(r.betrag),datum:r.datum,quelle:r.quelle,art:r.art||undefined,bezahltVon:r.bezahlt_von||undefined,playerId:r.player_id||undefined}));
