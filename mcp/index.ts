@@ -56,6 +56,7 @@ async function callTool(name, a, key) {
       strafen_und_gutschriften: neu(d.strafen.filter(f)).map(s => ({ id: s.id, spieler: nameVon(s.player_id), typ: s.typ, grund: s.grund, betrag: Number(s.betrag), datum: s.datum })),
       einzahlungen: neu(d.einnahmen.filter(e => f(e) && (Number(e.bank) || Number(e.paypal)))).map(e => ({ id: e.id, spieler: nameVon(e.player_id), monat: e.monat, datum: e.datum, bank: Number(e.bank), paypal: Number(e.paypal) })),
       sonstige: p ? [] : neu(d.sonstige.slice()),
+      ausgaben: neu(d.ausgaben.filter(x => !p || x.player_id === p.id)).map(x => ({ id: x.id, kategorie: x.kategorie, betrag: Number(x.betrag), quelle: x.quelle, datum: x.datum, art: x.art || undefined, bezahlt_von: x.bezahlt_von || undefined })),
       uebertraege_paypal_bank: p ? [] : neu(d.transfers.slice()).map(t => ({ id: t.id, datum: t.datum, monat: t.monat, betrag: Number(t.betrag) })),
     };
   }
@@ -105,6 +106,21 @@ async function callTool(name, a, key) {
     return { eingetragen: row };
   }
 
+  if (name === 'ausgabe_eintragen') {
+    const betrag = betragOk(a.betrag), datum = datumOk(a.datum || heute()), schiri = !!a.schiedsrichter;
+    const p = a.bezahlt_von_spieler ? finde(d.players, a.bezahlt_von_spieler) : null;
+    if (p && !schiri) throw new Error('bezahlt_von_spieler geht nur bei Schiedsrichter');
+    if (!p && !['bar','bank'].includes(a.quelle)) throw new Error('quelle muss "bar" oder "bank" sein');
+    if (schiri && !p && a.quelle !== 'bar') throw new Error('Schiedsrichter wird aus der Barkasse oder von einem Spieler bezahlt');
+    const row = { kategorie: schiri ? 'Schiedsrichterabrechnung' : String(a.zweck || '').trim(), betrag, quelle: p ? 'spieler' : a.quelle, datum };
+    if (!row.kategorie) throw new Error('zweck fehlt');
+    if (schiri) { row.art = 'schiri'; row.bezahlt_von = p ? p.name : 'Barkasse'; if (p) row.player_id = p.id; }
+    const da = d.ausgaben.filter(x => Number(x.betrag) === betrag && x.datum === datum);
+    if (da.length && !a.trotz_dublette) return { nichts_gebucht: true, schon_vorhanden: da.map(x => ({ id: x.id, kategorie: x.kategorie, betrag, datum, quelle: x.quelle })) };
+    await rpc('kasse_mcp_ausgabe', { p_token: key, p: row });
+    return { eingetragen: row, gutschrift_fuer: p ? p.name : undefined };
+  }
+
   if (name === 'uebertrag_eintragen') {
     // eigener Grenzwert: Überträge sind Sammelbeträge
     if (typeof a.betrag !== 'number' || !(a.betrag > 0) || a.betrag > 100000) throw new Error('Betrag ungültig: ' + a.betrag);
@@ -127,14 +143,16 @@ const KONTO = { type: 'string', enum: ['bank','paypal'] };
 const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', properties, required } });
 const TOOLS = [
   tool('kasse_uebersicht', 'Alle Spieler mit offenem Betrag und der Strafenkatalog. Vor dem ersten Buchen aufrufen.'),
-  tool('buchungen_liste', 'Letzte Strafen, Gutschriften und Einzahlungen, optional je Spieler.', { spieler: S, limit: Z }),
+  tool('buchungen_liste', 'Letzte Strafen, Gutschriften, Einzahlungen, Ausgaben und Überträge, optional je Spieler.', { spieler: S, limit: Z }),
   tool('einzahlungen_eintragen', 'Einzahlungen buchen. datum = Eingang laut Kontoauszug (Standard heute), monat = Zuordnung JJJJ-MM (Standard: Monat des Datums). Bereits vorhandene werden übersprungen.',
     { einzahlungen: { type: 'array', items: { type: 'object', properties: { spieler: S, betrag: Z, konto: KONTO, datum: S, monat: S, trotz_dublette: B }, required: ['spieler','betrag','konto'] } } }, ['einzahlungen']),
   tool('strafen_eintragen', 'Strafe oder Gutschrift für einzelne Spieler oder eine Gruppe (Sammelstrafe). Ohne betrag gilt der Katalogbetrag.',
     { grund: S, betrag: Z, typ: { type: 'string', enum: ['strafe','gutschrift'] }, gruppe: { type: 'string', enum: ['aktive','aktive_und_ajugend','ajugend','coaches'] }, spieler: L, ohne: L, datum: S, anmerkung: S, trotz_dublette: B }, ['grund']),
   tool('sonstige_einnahme_eintragen', 'Einnahme ohne Spielerbezug.', { text: S, betrag: Z, konto: KONTO, datum: S }, ['text','betrag','konto']),
   tool('uebertrag_eintragen', 'Übertrag von PayPal auf das Bankkonto buchen (keine Einnahme eines Spielers, z. B. "Instant Transfer" von PayPal im Kontoauszug). Jeder Übertrag einzeln mit Datum.', { betrag: Z, datum: S, trotz_dublette: B }, ['betrag']),
-  tool('eintrag_loeschen', 'Falsche Buchungen löschen (ids aus buchungen_liste).', { art: { type: 'string', enum: ['strafe','einzahlung','sonstige','uebertrag'] }, ids: L }, ['art','ids']),
+  tool('ausgabe_eintragen', 'Ausgabe der Mannschaftskasse buchen. quelle = bar oder bank (auch PayPal-Abbuchung vom Bankkonto). Schiedsrichter: schiedsrichter=true; hat ein Spieler ihn bezahlt, bezahlt_von_spieler angeben (er bekommt automatisch eine Gutschrift). Private Fehlbuchungen nicht eintragen.',
+    { zweck: S, betrag: Z, quelle: { type: 'string', enum: ['bar','bank'] }, datum: S, schiedsrichter: B, bezahlt_von_spieler: S, trotz_dublette: B }, ['betrag']),
+  tool('eintrag_loeschen', 'Falsche Buchungen löschen (ids aus buchungen_liste).', { art: { type: 'string', enum: ['strafe','einzahlung','sonstige','uebertrag','ausgabe'] }, ids: L }, ['art','ids']),
 ];
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS, DELETE' };
